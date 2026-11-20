@@ -30,25 +30,27 @@ class SubmitView(APIView):
     def post(self, request, pk):
         ws = get_object_or_404(Workspace, pk=pk, user=request.user)
 
-        source_ids   = request.data.get('source_ids', [])
-        document_ids = request.data.get('document_ids', [])
+        source_ids     = request.data.get('source_ids', [])
+        document_ids   = request.data.get('document_ids', [])
+        run_plagiarism = bool(request.data.get('run_plagiarism', True))
+        run_ai         = bool(request.data.get('run_ai', False))
 
-        if not source_ids or len(source_ids) < 2:
-            return Response(
-                {'error': 'Minimum 2 sources required for analysis.'},
-                status=status.HTTP_400_BAD_REQUEST
-            )
+        if not (run_plagiarism or run_ai):
+            return Response({'error': 'Select at least one check type.'},
+                            status=status.HTTP_400_BAD_REQUEST)
+        if run_plagiarism and len(source_ids) < 2:
+            return Response({'error': 'Minimum 2 sources required for plagiarism analysis.'},
+                            status=status.HTTP_400_BAD_REQUEST)
         if not document_ids:
-            return Response(
-                {'error': 'At least 1 document to check is required.'},
-                status=status.HTTP_400_BAD_REQUEST
-            )
+            return Response({'error': 'At least 1 document to check is required.'},
+                            status=status.HTTP_400_BAD_REQUEST)
 
-        # Create submission
-        submission = Submission.objects.create(workspace=ws, user=request.user)
+        submission = Submission.objects.create(
+            workspace=ws, user=request.user,
+            run_plagiarism=run_plagiarism, run_ai=run_ai,
+        )
         submission.sources.set(ws.sources.filter(id__in=source_ids))
         submission.documents.set(ws.documents.filter(id__in=document_ids))
-
         # UC-4 Step 2: Check plan limitation
         allowed, plan_msg = submission.check_plan()
         if not allowed:

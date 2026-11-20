@@ -36,6 +36,8 @@ class Submission(models.Model):
     documents = models.ManyToManyField('workspaces.Document', blank=True)
 
     status = models.CharField(max_length=12, choices=STATUS_CHOICES, default='pending')
+    run_plagiarism = models.BooleanField(default=True)
+    run_ai         = models.BooleanField(default=False)
     created_at = models.DateTimeField(auto_now_add=True)
     task_id = models.CharField(
         max_length=255,
@@ -49,20 +51,28 @@ class Submission(models.Model):
 
     def __str__(self):
         return f'Submission #{self.id} - {self.workspace.name} ({self.status})'
-
     def check_plan(self):
-        """Return whether the user's current plan allows another check."""
         plan = self.user.plan
         if not plan:
             return False, 'No subscription plan. Please select a plan.'
 
-        remaining = plan.get_availability(self.user)
-        if remaining == -1:
-            return True, 'Unlimited'
-        if remaining <= 0:
-            return False, f'Monthly limit reached ({plan.checks_per_month} checks). Upgrade your plan.'
-        return True, f'{remaining} checks remaining this month.'
-
+        msgs = []
+        for kind, enabled, limit in (
+            ('plagiarism', self.run_plagiarism, plan.checks_per_month),
+            ('ai',         self.run_ai,         plan.ai_checks_per_month),
+        ):
+            if not enabled:
+                continue
+            remaining = plan.get_availability(self.user, kind, exclude_pk=self.pk)
+            label = 'Plagiarism' if kind == 'plagiarism' else 'AI detection'
+            if remaining == -1:
+                msgs.append('Unlimited')
+            elif remaining <= 0:
+                return False, f'Monthly {label} limit reached ({limit} checks). Upgrade your plan.'
+            else:
+                msgs.append(f'{remaining} {label} checks remaining this month.')
+        return True, ' '.join(msgs) if msgs else 'OK'
+    
     def check_doc_type(self):
         """Validate the submitted document extensions."""
         import os

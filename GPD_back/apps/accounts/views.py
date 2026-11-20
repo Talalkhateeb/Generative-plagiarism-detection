@@ -225,3 +225,28 @@ class DeleteAccountView(APIView):
             )
         request.user.delete()
         return Response({'message': 'Account deleted successfully.'}, status=status.HTTP_204_NO_CONTENT)
+from .serializers import ForgotPasswordSerializer, ResetPasswordSerializer
+
+class ForgotPasswordView(APIView):
+    permission_classes = [AllowAny]
+    throttle_scope = 'otp'
+
+    def post(self, request):
+        s = ForgotPasswordSerializer(data=request.data)
+        s.is_valid(raise_exception=True)
+        try:
+            s.send_otp()
+        except Exception as e:
+            return Response({'error': f'Failed to send email: {e}'}, status=500)
+        return Response({'message': 'If this email is registered, a code was sent.'})
+
+
+class ResetPasswordView(APIView):
+    permission_classes = [AllowAny]
+    throttle_scope = 'otp'
+
+    def post(self, request):
+        s = ResetPasswordSerializer(data=request.data)
+        s.is_valid(raise_exception=True)
+        s.save()
+        return Response({'message': 'Password reset successfully.'})

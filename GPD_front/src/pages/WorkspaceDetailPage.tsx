@@ -31,9 +31,18 @@ function scoreBadgeVariant(score: number): 'danger' | 'warning' | 'success' {
   return 'success'
 }
 
+function aiBadgeVariant(score: number): 'danger' | 'warning' | 'success' {
+  if (score >= 60) return 'danger'
+  if (score >= 30) return 'warning'
+  return 'success'
+}
+
 // ── Per-document result card ───────────────────────────────────────────────────
 function DocumentResultCard({ result }: { result: DocumentResult }) {
   const [expanded, setExpanded] = useState(false)
+  const hasAi = result.ai_score !== null && result.ai_score !== undefined
+  const aiSegments = result.ai_segments ?? []
+
   return (
     <Card className="overflow-hidden">
       <button
@@ -45,42 +54,50 @@ function DocumentResultCard({ result }: { result: DocumentResult }) {
           <span className="font-medium text-sm truncate">{result.document_name}</span>
         </div>
         <div className="flex items-center gap-3 flex-shrink-0 ml-3">
-          <Badge variant={scoreBadgeVariant(result.plagiarism_score)}>
-            {result.plagiarism_score}% plagiarism
-          </Badge>
-          <span className="text-xs text-muted-foreground">{result.original_percentage}% original</span>
+          {result.plagiarism_checked && (
+            <Badge variant={scoreBadgeVariant(result.plagiarism_score)}>
+              {result.plagiarism_score}% plagiarism
+            </Badge>
+          )}
+          {hasAi && (
+            <Badge variant={aiBadgeVariant(result.ai_score as number)}>
+              {result.ai_score}% AI-likelihood
+            </Badge>
+          )}
           {expanded ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
         </div>
       </button>
 
       {expanded && (
         <div className="border-t border-border p-4 space-y-4">
-          <div className="flex items-center gap-6">
-            <ScoreRing score={result.plagiarism_score} />
-            <div className="flex-1 space-y-2">
-              <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wide">
-                Most Suspicious Sources
-              </p>
-              {result.matched_sources.length === 0 ? (
-                <p className="text-xs text-muted-foreground">No significant matches found.</p>
-              ) : (
-                result.matched_sources.map((ms, i) => (
-                  <div key={i}>
-                    <div className="flex justify-between text-xs mb-1">
-                      <span className="text-muted-foreground truncate pr-4">{ms.source}</span>
-                      <span className="font-bold font-mono flex-shrink-0" style={{ color: ms.color }}>{ms.match}%</span>
+          {result.plagiarism_checked && (
+            <div className="flex items-center gap-6">
+              <ScoreRing score={result.plagiarism_score} />
+              <div className="flex-1 space-y-2">
+                <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wide">
+                  Most Suspicious Sources
+                </p>
+                {result.matched_sources.length === 0 ? (
+                  <p className="text-xs text-muted-foreground">No significant matches found.</p>
+                ) : (
+                  result.matched_sources.map((ms, i) => (
+                    <div key={i}>
+                      <div className="flex justify-between text-xs mb-1">
+                        <span className="text-muted-foreground truncate pr-4">{ms.source}</span>
+                        <span className="font-bold font-mono flex-shrink-0" style={{ color: ms.color }}>{ms.match}%</span>
+                      </div>
+                      <div className="h-1.5 rounded-full bg-secondary">
+                        <div className="h-full rounded-full transition-all duration-700"
+                          style={{ width: `${Math.min(ms.match * 3, 100)}%`, backgroundColor: ms.color }} />
+                      </div>
                     </div>
-                    <div className="h-1.5 rounded-full bg-secondary">
-                      <div className="h-full rounded-full transition-all duration-700"
-                        style={{ width: `${Math.min(ms.match * 3, 100)}%`, backgroundColor: ms.color }} />
-                    </div>
-                  </div>
-                ))
-              )}
+                  ))
+                )}
+              </div>
             </div>
-          </div>
+          )}
 
-          {result.highlighted_segments.filter((s:any) => s.highlight).length > 0 && (
+          {result.plagiarism_checked && result.highlighted_segments.filter((s:any) => s.highlight).length > 0 && (
             <div>
               <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wide mb-2">
                 Plagiarised Paragraphs
@@ -107,6 +124,28 @@ function DocumentResultCard({ result }: { result: DocumentResult }) {
               </p>
             </div>
           )}
+
+          {hasAi && (
+            <div>
+              <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wide mb-2">
+                AI-Generated Content Analysis
+              </p>
+              <div className="space-y-3 max-h-72 overflow-y-auto">
+                {aiSegments.filter(s => s.is_ai).map((seg, i) => (
+                  <div key={i} className="rounded-lg border-l-4 border-violet-400 bg-violet-400/10 p-3">
+                    <span className="text-xs font-mono font-bold text-violet-400">{seg.ai_probability}% likely AI</span>
+                    <p className="text-sm leading-6 text-foreground/80 mt-1">{seg.text}</p>
+                  </div>
+                ))}
+                {!aiSegments.some(s => s.is_ai) && (
+                  <p className="text-xs text-muted-foreground">No sections flagged as AI-generated.</p>
+                )}
+              </div>
+              <p className="text-xs text-muted-foreground mt-2 flex items-center gap-1">
+                <AlertTriangle size={11} /> Probabilistic indicator only, not conclusive proof.
+              </p>
+            </div>
+          )}
         </div>
       )}
     </Card>
@@ -130,6 +169,8 @@ export default function WorkspaceDetailPage() {
   const [wsName,      setWsName]      = useState(location.state?.workspace?.name ?? '')
   const [wsStatus,    setWsStatus]    = useState(location.state?.workspace?.status ?? 'draft')
   const [loading,     setLoading]     = useState(true)
+  const [runPlag,     setRunPlag]     = useState(true)
+  const [runAi,       setRunAi]       = useState(false)
 
   const wsId = Number(id)
 
@@ -223,7 +264,16 @@ export default function WorkspaceDetailPage() {
     catch { setWarning('Failed to delete document') }
   }
 
-  const canSubmit = sources.length >= 2 && documents.length >= 1 && step < 0
+  const canSubmit = (runPlag || runAi) && documents.length >= 1
+                    && (!runPlag || sources.length >= 2) && step < 0
+
+  const setupMessage = () => {
+    const missing: string[] = []
+    if (!runPlag && !runAi) return 'Select at least one check type'
+    if (runPlag && sources.length < 2) missing.push(`${2 - sources.length} more source(s)`)
+    if (documents.length < 1) missing.push('at least 1 document')
+    return `Add ${missing.join(' and ')}`
+  }
 
   // Polling function for result retrieval
   const pollForResults = async () => {
@@ -272,11 +322,11 @@ export default function WorkspaceDetailPage() {
       setStep(2)
       const sourceIds   = sources.map(s => Number(s.id))
       const documentIds = documents.map(d => Number(d.id))
-      const res         = await workspacesAPI.submit(wsId, sourceIds, documentIds)
+      const res = await workspacesAPI.submit(wsId, sourceIds, documentIds, runPlag, runAi)
       const submission: Submission = res.data
       setStep(3); await new Promise(r => setTimeout(r, 600))
       setStep(4); await new Promise(r => setTimeout(r, 600))
-      
+
       if (submission.document_results?.length > 0) {
         setStep(-1)
         setResults(submission.document_results)
@@ -322,7 +372,7 @@ export default function WorkspaceDetailPage() {
       doc.setFillColor(15, 23, 42)
       doc.rect(0, 0, pageW, 30, 'F')
       doc.setFontSize(18); doc.setFont('helvetica', 'bold'); doc.setTextColor('#ffffff')
-      doc.text('GPD.AI — Plagiarism Report', 15, 20)
+      doc.text('GPD.AI — Analysis Report', 15, 20)
       y = 38
 
       addLine(`Workspace: ${wsName}`, 11, true)
@@ -336,20 +386,31 @@ export default function WorkspaceDetailPage() {
       results.forEach((r, idx) => {
         addLine(`Document ${idx + 1}: ${r.document_name}`, 13, true)
         gap(2)
-        const riskLabel = r.plagiarism_score >= 30 ? 'HIGH RISK' : r.plagiarism_score >= 15 ? 'MEDIUM RISK' : 'LOW RISK'
-        const riskColor = r.plagiarism_score >= 30 ? '#ef4444' : r.plagiarism_score >= 15 ? '#f97316' : '#22c55e'
-        addLine(`Score: ${r.plagiarism_score}%  |  Original: ${r.original_percentage}%  |  ${riskLabel}`, 11, false, riskColor)
-        gap(4)
-        addLine('Matched Sources (sorted by similarity):', 10, true)
-        gap(2)
-        if (r.matched_sources.length === 0) {
-          addLine('  No significant matches found.', 10, false, '#666666')
-        } else {
-          r.matched_sources.forEach((ms, i) => {
-            const bar = '█'.repeat(Math.max(1, Math.round(ms.match / 5)))
-            addLine(`  ${i + 1}. ${ms.source}  →  ${ms.match}%  ${bar}`, 10)
-          })
+
+        if (r.plagiarism_checked) {
+          const riskLabel = r.plagiarism_score >= 30 ? 'HIGH RISK' : r.plagiarism_score >= 15 ? 'MEDIUM RISK' : 'LOW RISK'
+          const riskColor = r.plagiarism_score >= 30 ? '#ef4444' : r.plagiarism_score >= 15 ? '#f97316' : '#22c55e'
+          addLine(`Plagiarism: ${r.plagiarism_score}%  |  Original: ${r.original_percentage}%  |  ${riskLabel}`, 11, false, riskColor)
+          gap(4)
+          addLine('Matched Sources (sorted by similarity):', 10, true)
+          gap(2)
+          if (r.matched_sources.length === 0) {
+            addLine('  No significant matches found.', 10, false, '#666666')
+          } else {
+            r.matched_sources.forEach((ms, i) => {
+              const bar = '█'.repeat(Math.max(1, Math.round(ms.match / 5)))
+              addLine(`  ${i + 1}. ${ms.source}  →  ${ms.match}%  ${bar}`, 10)
+            })
+          }
+          gap(4)
         }
+
+        if (r.ai_score !== null && r.ai_score !== undefined) {
+          const flagged = (r.ai_segments ?? []).filter(s => s.is_ai).length
+          addLine(`AI-likelihood: ${r.ai_score}%  |  Flagged sections: ${flagged}`, 11, false, '#7c3aed')
+          addLine('Probabilistic indicator only, not conclusive proof.', 9, false, '#666666')
+        }
+
         gap(6)
         if (idx < results.length - 1) {
           doc.setDrawColor(220, 220, 220); doc.line(15, y, pageW - 15, y); gap(8)
@@ -366,7 +427,8 @@ export default function WorkspaceDetailPage() {
     setDownloading(false)
   }
 
-  const worstScore = results ? Math.max(...results.map(r => r.plagiarism_score)) : null
+  const plagResults = results ? results.filter(r => r.plagiarism_checked) : []
+  const worstScore = plagResults.length ? Math.max(...plagResults.map(r => r.plagiarism_score)) : null
 
   return (
     <div className="space-y-5 animate-fade-in">
@@ -389,8 +451,9 @@ export default function WorkspaceDetailPage() {
           <h3 className="font-semibold text-sm mb-3">Previous Submissions</h3>
           <div className="space-y-2">
             {submissions.map(sub => {
-              const worst = sub.document_results?.length
-                ? Math.max(...sub.document_results.map(r => r.plagiarism_score))
+              const plagOnly = sub.document_results?.filter(r => r.plagiarism_checked) ?? []
+              const worst = plagOnly.length
+                ? Math.max(...plagOnly.map(r => r.plagiarism_score))
                 : null
               return (
                 <div key={sub.id} className="flex items-center justify-between p-3 rounded-lg bg-secondary/50">
@@ -425,8 +488,13 @@ export default function WorkspaceDetailPage() {
                 <div>
                   <p className="font-semibold">Analysis Complete</p>
                   <p className="text-xs text-muted-foreground">
-                    {results.length} document{results.length !== 1 ? 's' : ''} analysed ·{' '}
-                    highest: <span className={`font-bold font-mono ${scoreColor(worstScore ?? 0)}`}>{worstScore}%</span>
+                    {results.length} document{results.length !== 1 ? 's' : ''} analysed
+                    {worstScore !== null && (
+                      <>
+                        {' '}· highest plagiarism:{' '}
+                        <span className={`font-bold font-mono ${scoreColor(worstScore)}`}>{worstScore}%</span>
+                      </>
+                    )}
                   </p>
                 </div>
               </div>
@@ -485,10 +553,10 @@ export default function WorkspaceDetailPage() {
               <div className="flex items-center justify-between mb-1">
                 <h3 className="font-semibold text-sm">Sources</h3>
                 <span className="text-xs text-muted-foreground">
-                  {sources.length} files {sources.length < 2 && <span className="text-amber-500">(min 2)</span>}
+                  {sources.length} files {runPlag && sources.length < 2 && <span className="text-amber-500">(min 2)</span>}
                 </span>
               </div>
-              <p className="text-xs text-muted-foreground mb-3">Reference files to compare against</p>
+              <p className="text-xs text-muted-foreground mb-3">Reference files to compare against (plagiarism only)</p>
               <div className="space-y-2 mb-3 max-h-52 overflow-y-auto">
                 {sources.map(s => <FileRow key={s.id} {...s} onDelete={() => deleteSource(s.id)} />)}
               </div>
@@ -499,7 +567,7 @@ export default function WorkspaceDetailPage() {
                 <h3 className="font-semibold text-sm">Documents to Check</h3>
                 <span className="text-xs text-muted-foreground">{documents.length} files</span>
               </div>
-              <p className="text-xs text-muted-foreground mb-3">Each document gets its own plagiarism score</p>
+              <p className="text-xs text-muted-foreground mb-3">Each document gets its own scores</p>
               <div className="space-y-2 mb-3 max-h-52 overflow-y-auto">
                 {documents.map(d => <FileRow key={d.id} {...d} onDelete={() => deleteDocument(d.id)} />)}
               </div>
@@ -512,9 +580,17 @@ export default function WorkspaceDetailPage() {
                 <p className="text-sm font-semibold">{canSubmit ? 'Ready to Analyze' : 'Setup Required'}</p>
                 <p className="text-xs text-muted-foreground mt-0.5">
                   {canSubmit
-                    ? `${sources.length} sources · ${documents.length} document${documents.length !== 1 ? 's' : ''}`
-                    : `Add ${Math.max(0, 2 - sources.length)} more source(s) and at least 1 document`}
+                    ? `${runPlag ? `${sources.length} sources · ` : ''}${documents.length} document${documents.length !== 1 ? 's' : ''}`
+                    : setupMessage()}
                 </p>
+              </div>
+              <div className="flex gap-4 text-sm">
+                <label className="flex items-center gap-2 cursor-pointer">
+                  <input type="checkbox" checked={runPlag} onChange={e => setRunPlag(e.target.checked)} /> Plagiarism
+                </label>
+                <label className="flex items-center gap-2 cursor-pointer">
+                  <input type="checkbox" checked={runAi} onChange={e => setRunAi(e.target.checked)} /> AI detection
+                </label>
               </div>
               <Button onClick={handleSubmit} disabled={!canSubmit} size="lg">
                 <Send size={15} /> Submit for Analysis

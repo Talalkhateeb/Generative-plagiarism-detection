@@ -32,7 +32,7 @@ def _get_presigned_url(file_key: str) -> str:
     return r.json()["url"]
 
 
-def _send_to_ai(submission_id: int, document, sources) -> bool:
+def _send_to_ai(submission, document, sources) -> bool:
     """
     Send analysis request to AI Model.
     Sends: workspace_id, doc id, source ids, and presigned URLs.
@@ -40,7 +40,9 @@ def _send_to_ai(submission_id: int, document, sources) -> bool:
     Returns True if AI accepted the request.
     """
     payload = {
-        "submission_id":  submission_id,
+        "submission_id":  submission.id,
+        "run_plagiarism": submission.run_plagiarism,
+        "run_ai":         submission.run_ai,
         "document_id":    document.id,
         "document_name":  document.name,
         "document_url":   _get_presigned_url(document.file_key),
@@ -82,15 +84,16 @@ def analyze_submission(self, submission_id: int):
 
         documents = list(submission.documents.all())
         sources   = list(submission.sources.all())
-
+        
+        if submission.run_plagiarism and not sources:
+            raise ValueError('No sources in submission')
+        
         if not documents:
             raise ValueError('No documents in submission')
-        if not sources:
-            raise ValueError('No sources in submission')
 
         for document in documents:
             # Fire-and-forget — AI will POST back to /api/results/callback/
-            _send_to_ai(submission_id, document, sources)
+            _send_to_ai(submission, document, sources)
 
         # return is OUTSIDE the loop — all documents sent first
         logger.info(f'Submission #{submission_id} sent to AI — {len(documents)} docs queued')

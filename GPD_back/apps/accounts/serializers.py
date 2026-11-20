@@ -4,10 +4,10 @@ Accounts — Serializers
 from django.contrib.auth.password_validation import validate_password
 from rest_framework import serializers
 from .models import User, Admin, Account, OTPVerification
-import random, string
+import secrets, string
 
 def generate_otp():
-    return ''.join(random.choices(string.digits, k=6))
+    return ''.join(secrets.choice('0123456789') for _ in range(6))
 
 
 class SendOTPSerializer(serializers.Serializer):
@@ -206,3 +206,53 @@ class AdminAccountSerializer(serializers.ModelSerializer):
 
     def get_plan_name(self, obj):
         return obj.plan.name if obj.plan else None
+class ForgotPasswordSerializer(serializers.Serializer):
+    email = serializers.EmailField()
+
+    def send_otp(self):
+        from django.core.mail import send_mail
+        from django.conf import settings
+        email = self.validated_data['email'].strip().lower()
+        user = Account.objects.filter(email__iexact=email, status='active').first()
+        if not user:
+            return  # لا نكشف إذا الإيميل موجود (منع user enumeration)
+        OTPVerification.objects.filter(email__iexact=email, is_used=False).update(is_used=True)
+        code = generate_otp()
+        OTPVerification.objects.create(email=email, code=code)
+        send_mail(
+            subject='GPD Password Reset Code',
+            message=f'Hi {user.name},\n\nYour password reset code is: {code}\n\n'
+                    f'It expires in 10 minutes. If you did not request this, ignore this email.',
+            from_email=settings.DEFAULT_FROM_EMAIL,
+            recipient_list=[email],
+            fail_silently=False,
+        )
+
+
+class ResetPasswordSerializer(serializers.Serializer):
+    email            = serializers.EmailField()
+    otp_code         = serializers.CharField(min_length=6, max_length=6)
+    new_password     = serializers.CharField(write_only=True, validators=[validate_password])
+    confirm_password = serializers.CharField(write_only=True)
+
+    def validate(self, data):
+        if data['new_password'] != data['confirm_password']:
+            raise serializers.ValidationError({'confirm_password': 'Passwords do not match.'})
+        email = data['email'].strip().lower()
+        otp = OTPVerification.objects.filter(
+            email__iexact=email, code=data['otp_code'].strip(), is_used=False
+        ).order_by('-created_at').first()
+        user = Account.objects.filter(email__iexact=email, status='active').first()
+        if not otp or not user:
+            raise serializers.ValidationError({'otp_code': 'Invalid verification code.'})
+        if otp.is_expired():
+            raise serializers.ValidationError({'otp_code': 'Code expired. Request a new one.'})
+        data['_otp'], data['_user'] = otp, user
+        return data
+
+    def save(self):
+        otp, user = self.validated_data['_otp'], self.validated_data['_user']
+        otp.is_used = True
+        otp.save(update_fields=['is_used'])
+        user.set_password(self.validated_data['new_password'])
+        user.save()

@@ -14,6 +14,7 @@ class Plan(models.Model):
     name               = models.CharField(max_length=50, unique=True)
     price              = models.DecimalField(max_digits=8, decimal_places=2, default=0)
     checks_per_month   = models.IntegerField(default=10, help_text='-1 means unlimited')
+    ai_checks_per_month = models.IntegerField(default=10, help_text='-1 means unlimited')
     max_sources        = models.IntegerField(default=5,  help_text='-1 means unlimited')
     max_documents      = models.IntegerField(default=3,  help_text='-1 means unlimited')
     allowed_formats    = models.JSONField(default=list, help_text='e.g. ["pdf","docx","txt"]')
@@ -26,19 +27,19 @@ class Plan(models.Model):
     def __str__(self):
         return f'{self.name} (${self.price}/mo)'
 
-    def get_availability(self, user):
-        """
-        Class Diagram: +get_availability(U_id)
-        Returns remaining checks for user this month.
-        """
+    def get_availability(self, user, kind='plagiarism', exclude_pk=None):
+        """Remaining checks this month. kind = 'plagiarism' | 'ai'. -1 = unlimited."""
         from apps.submissions.models import Submission
         from django.utils import timezone
         now = timezone.now()
-        if self.checks_per_month == -1:
-            return -1  # unlimited
-        month_count = Submission.objects.filter(
-            user=user,
-            created_at__year=now.year,
-            created_at__month=now.month,
-        ).count()
-        return max(0, self.checks_per_month - month_count)
+        limit = self.checks_per_month if kind == 'plagiarism' else self.ai_checks_per_month
+        if limit == -1:
+            return -1
+        flag = 'run_plagiarism' if kind == 'plagiarism' else 'run_ai'
+        qs = Submission.objects.filter(
+            user=user, created_at__year=now.year, created_at__month=now.month,
+            **{flag: True},
+        ).exclude(status='failed')
+        if exclude_pk:
+            qs = qs.exclude(pk=exclude_pk)
+        return max(0, limit - qs.count())

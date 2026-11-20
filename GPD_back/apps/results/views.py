@@ -44,7 +44,7 @@ class AIResultCallbackView(APIView):
 
         submission_id  = data.get('submission_id')
         document_id    = data.get('document_id')
-        plagiarism_score = data.get('plagiarism_score')
+        plagiarism_score = data.get('plagiarism_score') or 0.0
         matched_sources  = data.get('matched_sources', [])
         error            = data.get('error')
 
@@ -76,6 +76,8 @@ class AIResultCallbackView(APIView):
                 'workspace':          submission.workspace,
                 'plagiarism_score':   plagiarism_score,
                 'original_percentage': round(100 - plagiarism_score, 1),
+                'ai_score':         data.get('ai_score'),
+                'ai_segments_json': data.get('ai_segments', []),
                 'segments_json':      data.get('highlighted_paragraphs', []),
             }
         )

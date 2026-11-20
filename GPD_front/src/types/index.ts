@@ -31,6 +31,10 @@ export interface AnalysisResult {
   breakdown: AnalysisBreakdownItem[]
   highlighted_segments: HighlightSegment[]
 }
+export interface AISegment { text: string;
+   ai_probability: number;
+    is_ai: boolean; 
+    words: number }
 
 /** One document's plagiarism result */
 export interface DocumentResult {
@@ -41,6 +45,9 @@ export interface DocumentResult {
   original_percentage: number        // 0-100
   matched_sources:     MatchedSource[]  // sorted most suspicious first
   highlighted_segments: HighlightSegment[]
+  plagiarism_checked: boolean
+  ai_score: number | null
+  ai_segments: AISegment[]
   created_at:          string
 }
 
@@ -72,6 +79,8 @@ export interface Workspace {
 
 export interface Plan {
   id: number; name: string; price: number;
-  checks_per_month: number; max_sources: number; max_documents: number;
+  checks_per_month: number; 
+    ai_checks_per_month?: number;
+    max_sources: number; max_documents: number;
   allowed_formats?: string[];
 }

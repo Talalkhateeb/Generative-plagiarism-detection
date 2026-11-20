@@ -140,6 +140,8 @@ REST_FRAMEWORK = {
     ],
     'DEFAULT_PAGINATION_CLASS': 'rest_framework.pagination.PageNumberPagination',
     'PAGE_SIZE': 20,
+    'DEFAULT_THROTTLE_CLASSES': ['rest_framework.throttling.ScopedRateThrottle'],
+    'DEFAULT_THROTTLE_RATES': {'otp': '5/min'},
 }
 
 # ── JWT Configuration ─────────────────────────────────────────────────────────
@@ -210,6 +212,7 @@ EMAIL_BACKEND = os.environ.get(
 EMAIL_HOST          = os.environ.get('EMAIL_HOST', 'smtp.gmail.com')
 EMAIL_PORT          = int(os.environ.get('EMAIL_PORT', 587))
 EMAIL_USE_TLS       = True
+EMAIL_TIMEOUT = 20
 EMAIL_HOST_USER     = os.environ.get('EMAIL_HOST_USER', '')      # your@gmail.com
 EMAIL_HOST_PASSWORD = os.environ.get('EMAIL_HOST_PASSWORD', '')  # Gmail app password
 DEFAULT_FROM_EMAIL  = os.environ.get('DEFAULT_FROM_EMAIL', 'GPD.AI <engtalaalkhateeb2004@gmail.com>')

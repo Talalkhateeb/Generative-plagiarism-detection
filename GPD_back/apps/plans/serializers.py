@@ -16,6 +16,6 @@ class PlanCreateUpdateSerializer(serializers.ModelSerializer):
     class Meta:
         model  = Plan
         fields = [
-            'name', 'price', 'checks_per_month',
+            'name', 'price', 'checks_per_month','ai_checks_per_month'
             'max_sources', 'max_documents', 'allowed_formats', 'is_active',
         ]

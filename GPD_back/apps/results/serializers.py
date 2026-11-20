@@ -32,7 +32,7 @@ class MatchedSourceSerializer(serializers.ModelSerializer):
     source = serializers.SerializerMethodField()
     match  = serializers.FloatField(source='match_percentage')
     color  = serializers.SerializerMethodField()
-
+    
     class Meta:
         model  = MatchedSource
         fields = ['source', 'match', 'color']
@@ -50,7 +50,14 @@ class DocumentResultSerializer(serializers.ModelSerializer):
     document_name    = serializers.CharField(source='document.name')
     matched_sources  = MatchedSourceSerializer(many=True, read_only=True)
     highlighted_segments = serializers.SerializerMethodField()
+    ai_segments        = serializers.SerializerMethodField()
+    plagiarism_checked = serializers.SerializerMethodField()
 
+    def get_ai_segments(self, obj):
+        return obj.ai_segments_json or []
+
+    def get_plagiarism_checked(self, obj):
+        return obj.submission.run_plagiarism
     class Meta:
         model  = DocumentResult
         fields = [
@@ -61,6 +68,9 @@ class DocumentResultSerializer(serializers.ModelSerializer):
             'original_percentage',
             'matched_sources',       # sorted by match % desc (model Meta)
             'highlighted_segments',
+            'plagiarism_checked', 
+            'ai_score', 
+            'ai_segments'
             'created_at',
         ]
 

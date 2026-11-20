@@ -4,7 +4,7 @@ import { Shield, Mail, ArrowLeft, RefreshCw } from 'lucide-react'
 import { useAuth } from '@/app/context/AuthContext'
 import { useTheme } from '@/app/context/ThemeContext'
 import { Button, Input, ThemeToggle, Alert } from '@/app/components/ui'
-import { plansAPI } from '@/services/api'
+import { plansAPI, authAPI } from '@/services/api'
 
 // Register flow: step 1 = form, step 2 = plan select, step 3 = OTP verify
 type RegStep = 1 | 2 | 3
@@ -51,6 +51,43 @@ export default function LoginPage() {
   const resetRegister = () => {
     setRegStep(1); setOtp(['', '', '', '', '', ''])
     setError(''); setSuccess('')
+  }
+  const [forgot, setForgot] = useState<0 | 1 | 2>(0)   // 0 = off, 1 = email, 2 = otp + new password
+  const emptyOtp = ['', '', '', '', '', '']
+
+  const startForgot = () => { setForgot(1); setError(''); setSuccess('') }
+  const exitForgot = () => {
+    setForgot(0); setOtp(emptyOtp); setError(''); setSuccess('')
+    setForm(p => ({ ...p, password: '', confirmPassword: '' }))
+  }
+
+  const handleForgotSend = async () => {
+    if (!/\S+@\S+\.\S+/.test(form.email)) { setError('Valid email required'); return }
+    setLoading(true); setError('')
+    try {
+      await authAPI.forgotPassword(form.email)
+      setForgot(2); setOtp(emptyOtp); setResendIn(60)
+      setSuccess(`If ${form.email} is registered, a code was sent.`)
+      setTimeout(() => otpRefs.current[0]?.focus(), 100)
+    } catch (e: any) {
+      setError(e.response?.data?.detail || e.response?.data?.error || 'Failed to send code')
+    } finally { setLoading(false) }
+  }
+
+  const handleReset = async () => {
+    const code = otp.join('')
+    if (code.length < 6) { setError('Enter the full 6-digit code'); return }
+    if (form.password.length < 6) { setError('Password must be at least 6 characters'); return }
+    if (form.password !== form.confirmPassword) { setError('Passwords do not match'); return }
+    setLoading(true); setError('')
+    try {
+      await authAPI.resetPassword(form.email, code, form.password, form.confirmPassword)
+      exitForgot()
+      setSuccess('Password changed successfully. Please log in.')
+    } catch (e: any) {
+      const d = e.response?.data
+      setError(d?.otp_code?.[0] || d?.new_password?.[0] || d?.confirm_password?.[0] || d?.detail || 'Reset failed')
+    } finally { setLoading(false) }
   }
 
   // ── Login ──────────────────────────────────────────────────────────────────
@@ -145,9 +182,9 @@ export default function LoginPage() {
         <div className="absolute bottom-1/4 right-1/4 w-80 h-80 bg-violet-500/5 rounded-full blur-3xl"/>
       </div>
 
-      <button onClick={toggleTheme} className="fixed top-4 right-4 rounded-lg p-2 hover:bg-accent text-muted-foreground">
+      <div className="fixed top-4 right-4 z-50">
         <ThemeToggle theme={theme} toggle={toggleTheme}/>
-      </button>
+      </div>
 
       <div className="relative w-full max-w-sm animate-slide-up">
         {/* Logo */}
@@ -159,16 +196,16 @@ export default function LoginPage() {
           <p className="text-sm text-muted-foreground mt-1">Academic Integrity Platform</p>
         </div>
 
-        {/* Tab switcher — hide during OTP step */}
-        {!(mode === 'register' && regStep === 3) && (
-          <div className="flex rounded-xl p-1 mb-5 bg-secondary">
-            {[{ id: 'login', label: 'Log In' }, { id: 'register', label: 'Sign Up' }].map(t => (
-              <button key={t.id}
-                onClick={() => { setMode(t.id as any); resetRegister(); setError('') }}
+        {/* Tab switcher — hidden during OTP step and forgot-password flow */}
+        {!(mode === 'register' && regStep === 3) && forgot === 0 && (
+          <div className="flex p-1 mb-6 rounded-xl bg-secondary">
+            {(['login', 'register'] as const).map(m => (
+              <button key={m}
+                onClick={() => { setMode(m); resetRegister() }}
                 className={`flex-1 py-2 text-sm font-medium rounded-lg transition-all ${
-                  mode === t.id ? 'bg-primary text-primary-foreground shadow' : 'text-muted-foreground hover:text-foreground'
+                  mode === m ? 'bg-background shadow-sm text-foreground' : 'text-muted-foreground hover:text-foreground'
                 }`}>
-                {t.label}
+                {m === 'login' ? 'Log In' : 'Register'}
               </button>
             ))}
           </div>
@@ -179,16 +216,88 @@ export default function LoginPage() {
           {success && <Alert variant="success">{success}</Alert>}
 
           {/* ── LOGIN ─────────────────────────────────────────────────── */}
-          {mode === 'login' && (
+          {mode === 'login' && forgot === 0 && (
             <>
               <Input label="Email" type="email" value={form.email}
                 onChange={e => f('email', e.target.value)} placeholder="you@example.com" autoFocus/>
               <Input label="Password" type="password" value={form.password}
                 onChange={e => f('password', e.target.value)} placeholder="••••••••"
                 onKeyDown={e => e.key === 'Enter' && handleLogin()}/>
+              <div className="text-right -mt-2">
+                <button type="button" onClick={startForgot} className="text-xs text-primary hover:underline">
+                  Forgot password?
+                </button>
+              </div>
               <Button className="w-full" onClick={handleLogin} disabled={loading}>
                 {loading ? 'Logging in…' : 'Log In'}
               </Button>
+            </>
+          )}
+
+          {/* ── FORGOT PASSWORD — step 1: email ───────────────────────── */}
+          {mode === 'login' && forgot === 1 && (
+            <>
+              <div className="text-center space-y-1">
+                <h2 className="font-bold text-lg">Reset your password</h2>
+                <p className="text-sm text-muted-foreground">Enter your email and we'll send you a code</p>
+              </div>
+              <Input label="Email" type="email" value={form.email} autoFocus
+                onChange={e => f('email', e.target.value)} placeholder="you@example.com"
+                onKeyDown={e => e.key === 'Enter' && handleForgotSend()}/>
+              <Button className="w-full" onClick={handleForgotSend} disabled={loading}>
+                {loading ? 'Sending…' : 'Send Code'}
+              </Button>
+              <button onClick={exitForgot}
+                className="flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground mx-auto">
+                <ArrowLeft size={12}/> Back to login
+              </button>
+            </>
+          )}
+
+          {/* ── FORGOT PASSWORD — step 2: OTP + new password ──────────── */}
+          {mode === 'login' && forgot === 2 && (
+            <>
+              <div className="text-center space-y-2">
+                <div className="inline-flex items-center justify-center w-12 h-12 rounded-2xl bg-primary/10 border border-primary/20">
+                  <Mail size={22} className="text-primary"/>
+                </div>
+                <h2 className="font-bold text-lg">Enter code &amp; new password</h2>
+                <p className="text-sm text-muted-foreground">
+                  Code sent to <span className="font-semibold text-foreground">{form.email}</span>
+                </p>
+              </div>
+
+              <div className="flex gap-2 justify-center my-2" onPaste={handleOtpPaste}>
+                {otp.map((digit, i) => (
+                  <input key={i} ref={el => { otpRefs.current[i] = el }}
+                    type="text" inputMode="numeric" maxLength={1} value={digit}
+                    onChange={e => handleOtpChange(i, e.target.value)}
+                    onKeyDown={e => handleOtpKeyDown(i, e)}
+                    className={`w-11 text-center text-xl font-bold rounded-xl border-2 bg-secondary outline-none transition-all
+                      ${digit ? 'border-primary text-primary' : 'border-border'} focus:border-primary focus:ring-2 focus:ring-primary/20`}
+                    style={{ height: '3.2rem' }}/>
+                ))}
+              </div>
+
+              <Input label="New Password" type="password" value={form.password}
+                onChange={e => f('password', e.target.value)} placeholder="Min 6 characters"/>
+              <Input label="Confirm New Password" type="password" value={form.confirmPassword}
+                onChange={e => f('confirmPassword', e.target.value)} placeholder="Repeat password"
+                onKeyDown={e => e.key === 'Enter' && handleReset()}/>
+
+              <Button className="w-full" onClick={handleReset} disabled={loading}>
+                {loading ? 'Saving…' : 'Reset Password'}
+              </Button>
+
+              <div className="flex items-center justify-between text-xs text-muted-foreground">
+                <button onClick={exitForgot} className="flex items-center gap-1 hover:text-foreground">
+                  <ArrowLeft size={12}/> Back to login
+                </button>
+                <button onClick={handleForgotSend} disabled={resendIn > 0 || loading}
+                  className={`flex items-center gap-1 ${resendIn > 0 ? 'opacity-50 cursor-not-allowed' : 'hover:text-foreground'}`}>
+                  <RefreshCw size={12}/> {resendIn > 0 ? `Resend in ${resendIn}s` : 'Resend code'}
+                </button>
+              </div>
             </>
           )}
 

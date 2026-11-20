@@ -46,7 +46,10 @@ api.interceptors.response.use(
 export const authAPI = {
   login: (email: string, password: string) =>
     api.post('/auth/login/', { email, password }),
-
+forgotPassword: (email: string) =>
+  api.post('/auth/password-reset/send-otp/', { email }),
+resetPassword: (email: string, otp_code: string, new_password: string, confirm_password: string) =>
+  api.post('/auth/password-reset/confirm/', { email, otp_code, new_password, confirm_password }),
   // Step 1: validate form + send OTP email
   sendOTP: (name: string, email: string, password: string, confirm_password: string, plan_id: number) =>
     api.post('/auth/register/send-otp/', { name, email, password, confirm_password, plan_id }),
@@ -101,11 +104,13 @@ export const workspacesAPI = {
   deleteDocument: (wsId: number, docId: string | number) =>
     api.delete(`/workspaces/${wsId}/documents/${docId}/`),
 
-  submit:  (id: number, sourceIds: number[], documentIds: number[]) =>
-    api.post(`/workspaces/${id}/submit/`, { source_ids: sourceIds, document_ids: documentIds }),
   results: (id: number) => api.get(`/workspaces/${id}/results/`),
-  report:  (id: number) => api.get(`/workspaces/${id}/report/`),
-}
+
+  submit: (id: number, sourceIds: number[], documentIds: number[], runPlagiarism = true, runAi = false) =>
+    api.post(`/workspaces/${id}/submit/`, {
+      source_ids: sourceIds, document_ids: documentIds,
+      run_plagiarism: runPlagiarism, run_ai: runAi,
+    }),}
 
 // ── Submissions ───────────────────────────────────────────────────────────────
 export const submissionsAPI = {
