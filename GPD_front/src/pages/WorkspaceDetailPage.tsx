@@ -315,6 +315,11 @@ export default function WorkspaceDetailPage() {
   }
 
   const handleSubmit = async () => {
+    if (!canSubmit) {
+      setWarning(setupMessage())
+      return
+    }
+
     setWarning(''); setStep(0)
     try {
       setStep(0); await new Promise(r => setTimeout(r, 600))
@@ -585,14 +590,12 @@ export default function WorkspaceDetailPage() {
                 </p>
               </div>
               <div className="flex gap-4 text-sm">
-                <label className="flex items-center gap-2 cursor-pointer">
-                  <input type="checkbox" checked={runPlag} onChange={e => setRunPlag(e.target.checked)} /> Plagiarism
-                </label>
+
                 <label className="flex items-center gap-2 cursor-pointer">
                   <input type="checkbox" checked={runAi} onChange={e => setRunAi(e.target.checked)} /> AI detection
                 </label>
               </div>
-              <Button onClick={handleSubmit} disabled={!canSubmit} size="lg">
+              <Button onClick={handleSubmit} disabled={step >= 0} size="lg">
                 <Send size={15} /> Submit for Analysis
               </Button>
             </div>
