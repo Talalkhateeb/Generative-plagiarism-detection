@@ -39,8 +39,9 @@ function aiBadgeVariant(score: number): 'danger' | 'warning' | 'success' {
 
 // ── Per-document result card ───────────────────────────────────────────────────
 function DocumentResultCard({ result }: { result: DocumentResult }) {
+  
   const [expanded, setExpanded] = useState(false)
-  const hasAi = result.ai_score !== null && result.ai_score !== undefined
+  const hasAi = result.ai_result !== null && result.ai_result !== undefined
   const aiSegments = result.ai_segments ?? []
 
   return (
@@ -60,8 +61,8 @@ function DocumentResultCard({ result }: { result: DocumentResult }) {
             </Badge>
           )}
           {hasAi && (
-            <Badge variant={aiBadgeVariant(result.ai_score as number)}>
-              {result.ai_score}% AI-likelihood
+            <Badge variant={aiBadgeVariant(result.ai_result as boolean ? 100 : 0)}>
+              {result.ai_result ? 'AI-likely' : 'Not AI-likely'}
             </Badge>
           )}
           {expanded ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
@@ -283,7 +284,7 @@ export default function WorkspaceDetailPage() {
 
     const poll = async () => {
       try {
-        const res = await workspacesAPI.results(wsId)
+        /*const res = await workspacesAPI.results(wsId)
         if (res.status === 200 && res.data?.document_results) {
           setResults(res.data.document_results)
           setSubmissions(p => [res.data, ...p])
@@ -294,7 +295,13 @@ export default function WorkspaceDetailPage() {
               : w
           ))
           return
-        }
+        }*/
+         const res = await workspacesAPI.results(wsId)
+         if (res.status === 202) {
+          if (++attempts < maxAttempts) { setTimeout(poll, pollInterval); return }
+             setWarning('Analysis is taking longer than expected.'); return
+          }
+          if (res.data?.document_results) { /* existing success handling */ }
       } catch (err: any) {
         if (err.response?.status === 202) {
           attempts++
@@ -410,9 +417,9 @@ export default function WorkspaceDetailPage() {
           gap(4)
         }
 
-        if (r.ai_score !== null && r.ai_score !== undefined) {
+        if (r.ai_result !== null && r.ai_result !== undefined) {
           const flagged = (r.ai_segments ?? []).filter(s => s.is_ai).length
-          addLine(`AI-likelihood: ${r.ai_score}%  |  Flagged sections: ${flagged}`, 11, false, '#7c3aed')
+          addLine(`AI-likelihood: ${r.ai_result ? 'AI-likely' : 'Not AI-likely'}  |  Flagged sections: ${flagged}`, 11, false, '#7c3aed')
           addLine('Probabilistic indicator only, not conclusive proof.', 9, false, '#666666')
         }
 
@@ -537,6 +544,7 @@ export default function WorkspaceDetailPage() {
       )}
 
       {/* Analyzing (Polling) */}
+{/*
       {step < 0 && warning === '' && !results && submissions.length > 0 && (
         <Card className="p-10">
           <div className="flex flex-col items-center gap-5 text-center">
@@ -548,6 +556,7 @@ export default function WorkspaceDetailPage() {
           </div>
         </Card>
       )}
+      */}
 
       {/* File upload + submit */}
       {!results && step < 0 && (

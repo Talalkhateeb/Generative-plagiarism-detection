@@ -234,3 +234,7 @@ SERVER_EMAIL = EMAIL_HOST_USER
 # Keep this as 'accounts.User' because that's what the migration named it.
 # The proxy models (User, Admin) share this table.
 DEFAULT_AUTO_FIELD = 'django.db.models.AutoField'
+
+MOCK_AI = os.environ.get('MOCK_AI', 'False') == 'True'
+CELERY_TASK_ALWAYS_EAGER = MOCK_AI
+CELERY_TASK_EAGER_PROPAGATES = MOCK_AI

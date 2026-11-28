@@ -69,8 +69,8 @@ class DocumentResultSerializer(serializers.ModelSerializer):
             'matched_sources',       # sorted by match % desc (model Meta)
             'highlighted_segments',
             'plagiarism_checked', 
-            'ai_score', 
-            'ai_segments'
+            'ai_result', 
+            'ai_segments',
             'created_at',
         ]
 

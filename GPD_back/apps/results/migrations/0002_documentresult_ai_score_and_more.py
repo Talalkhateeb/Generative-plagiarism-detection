@@ -12,8 +12,8 @@ class Migration(migrations.Migration):
     operations = [
         migrations.AddField(
             model_name='documentresult',
-            name='ai_score',
-            field=models.FloatField(blank=True, help_text='0-100 AI-likelihood, null = not analysed', null=True),
+            name='ai_result',
+            field=models.BooleanField(blank=True, help_text='Is AI-likelihood, null = not analysed', null=True),
         ),
         migrations.AddField(
             model_name='documentresult',

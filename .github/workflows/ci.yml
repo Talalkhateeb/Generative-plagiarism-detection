@@ -1,191 +1,314 @@
-name: SPU Software Testing Pipeline — GPD.AI
+name: CI
 
 on:
   push:
     branches: [main, software-dev]
   pull_request:
     branches: [main, software-dev]
+  workflow_dispatch:
+  schedule:
+    - cron: "0 2 * * *" # nightly: runs the performance job
+
+# Cancel superseded runs on the same branch/PR
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+# Least privilege by default
+permissions:
+  contents: read
 
 env:
   PYTHON_VERSION: "3.11"
-  DJANGO_SETTINGS_MODULE: GPD_Back.settings
+  NODE_VERSION: "20"
   CI: "true"
 
 jobs:
-  # ═════════════════════════════════════════════
-  # 🔐 1. SECURITY SCAN (GitLeaks)
-  # ═════════════════════════════════════════════
-  security:
-    name: 🔐 Security Scan (GitLeaks)
+  # ───────────────────────── Change detection ─────────────────────────
+  changes:
+    name: Detect changes
     runs-on: ubuntu-latest
-
+    outputs:
+      backend: ${{ steps.f.outputs.backend }}
+      frontend: ${{ steps.f.outputs.frontend }}
+      ai: ${{ steps.f.outputs.ai }}
+      storage: ${{ steps.f.outputs.storage }}
     steps:
       - uses: actions/checkout@v4
+      - uses: dorny/paths-filter@v3
+        id: f
+        with:
+          filters: |
+            backend:
+              - 'GPD_back/**'
+              - '.github/workflows/ci.yml'
+            frontend:
+              - 'GPD_front/**'
+              - '.github/workflows/ci.yml'
+            ai:
+              - 'AI/**'
+            storage:
+              - 'storage_service/**'
 
-      - name: Run GitLeaks
-        uses: gitleaks/gitleaks-action@v2
+  # ───────────────────────── Security ─────────────────────────
+  secrets-scan:
+    name: Secrets scan (Gitleaks)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: gitleaks/gitleaks-action@v2
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITLEAKS_CONFIG: ${{ github.workspace }}/GPD_back/.gitleaks.toml
 
-  # ═════════════════════════════════════════════
-  # 🧪 2. UNIT + INTEGRATION TESTS
-  # ═════════════════════════════════════════════
-  tests:
-    name: 🧪 Unit + Integration Tests
+  dependency-audit:
+    name: Dependency audit
     runs-on: ubuntu-latest
-    needs: security
+    needs: changes
+    # Non-blocking at first; flip to blocking once the baseline is clean
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - name: pip-audit (backend + storage)
+        run: |
+          pip install pip-audit
+          pip-audit -r GPD_back/requirements.txt || true
+          pip-audit -r storage_service/requirements.txt || true
+      - uses: actions/setup-node@v4
+        if: needs.changes.outputs.frontend == 'true'
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - name: npm audit
+        if: needs.changes.outputs.frontend == 'true'
+        working-directory: GPD_front
+        run: npm audit --audit-level=high --omit=dev
 
+  # ───────────────────────── Backend ─────────────────────────
+  backend:
+    name: Backend (lint + tests)
+    runs-on: ubuntu-latest
+    needs: [changes, secrets-scan]
+    if: needs.changes.outputs.backend == 'true'
+    defaults:
+      run:
+        working-directory: GPD_back
+    env:
+      DJANGO_SETTINGS_MODULE: GPD_Back.test_settings
+      SECRET_KEY: ci-test-secret-key
+      DEFAULT_FROM_EMAIL: tests@example.com
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: GPD_back/requirements-dev.txt
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements-dev.txt ruff
+      - name: Lint (ruff)
+        run: ruff check apps GPD_Back --select E9,F63,F7,F82,F401 --output-format=github
+      - name: Django system check
+        run: python manage.py check
+      - name: Detect missing migrations
+        run: python manage.py makemigrations --check --dry-run
+      - name: Tests + coverage
+        run: >
+          pytest tests/test_unit_auth.py tests/test_integration_auth_admin.py
+          tests/test_integration_api_matrix.py
+          --cov=apps --cov-report=term-missing --cov-report=xml
+          --cov-fail-under=60 --junitxml=junit.xml
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: backend-test-reports
+          path: |
+            GPD_back/coverage.xml
+            GPD_back/junit.xml
+
+  # ───────────────────────── AI service ─────────────────────────
+  ai-lint:
+    name: AI service (lint)
+    runs-on: ubuntu-latest
+    needs: changes
+    if: needs.changes.outputs.ai == 'true'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - run: |
+          pip install ruff
+          ruff check AI storage_service --select E9,F63,F7,F82 --output-format=github
+
+  # ───────────────────────── Frontend ─────────────────────────
+  frontend:
+    name: Frontend (typecheck + build + e2e)
+    runs-on: ubuntu-latest
+    needs: [changes, secrets-scan]
+    if: needs.changes.outputs.frontend == 'true'
+    defaults:
+      run:
+        working-directory: GPD_front
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: GPD_front/package-lock.json
+      - run: npm ci
+      - name: Typecheck + production build
+        run: npm run build
+      - name: Cache Playwright browsers
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: pw-${{ runner.os }}-${{ hashFiles('GPD_front/package-lock.json') }}
+      - run: npx playwright install --with-deps chromium
+      - name: E2E tests
+        run: npm run test:e2e
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: playwright-report
+          path: |
+            GPD_front/playwright-report
+            GPD_front/test-results
+          retention-days: 7
+
+  # ───────────────────────── Docker build check ─────────────────────────
+  docker-build:
+    name: Docker build (storage_service)
+    runs-on: ubuntu-latest
+    needs: [changes, secrets-scan]
+    if: needs.changes.outputs.storage == 'true'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/build-push-action@v6
+        with:
+          context: storage_service
+          file: storage_service/storage_service.Dockerfile
+          push: false
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  # ───────────────────────── Performance (nightly / main / manual) ─────────────────────────
+  performance:
+    name: Performance (Locust on SQL Server)
+    runs-on: ubuntu-latest
+    needs: [backend]
+    if: >
+      always() && needs.backend.result == 'success' &&
+      (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' ||
+       (github.event_name == 'push' && github.ref == 'refs/heads/main'))
+    timeout-minutes: 20
     services:
       sqlserver:
         image: mcr.microsoft.com/mssql/server:2022-latest
         env:
-          SA_PASSWORD: "YourStrong!Pass123"
           ACCEPT_EULA: "Y"
+          MSSQL_SA_PASSWORD: "YourStrong!Pass123"
         ports:
           - 1433:1433
         options: >-
           --health-cmd "/opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P 'YourStrong!Pass123' -Q 'SELECT 1' -C -b"
-          --health-interval 10s
-          --health-timeout 5s
-          --health-retries 15
-          --health-start-period 30s
+          --health-interval 10s --health-timeout 5s --health-retries 20 --health-start-period 30s
+    env:
+      # Real settings (NOT test_settings, which forces SQLite)
+      DJANGO_SETTINGS_MODULE: GPD_Back.settings
+      SECRET_KEY: ci-perf-secret-key
+      DEBUG: "False"
+      DB_ENGINE: mssql
+      DB_NAME: tempdb
+      DB_USER: sa
+      DB_PASSWORD: YourStrong!Pass123
+      DB_HOST: 127.0.0.1
+      DB_PORT: "1433"
+      DB_ODBC_DRIVER: ODBC Driver 18 for SQL Server
+      DEFAULT_FROM_EMAIL: tests@example.com
+      LOCUST_USER_EMAIL: user@example.com
+      LOCUST_USER_PASSWORD: StrongPass123!
+      LOCUST_ADMIN_EMAIL: admin@example.com
+      LOCUST_ADMIN_PASSWORD: StrongPass123!
     steps:
       - uses: actions/checkout@v4
-
-      - name: Setup Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.11"
-
-      - name: Install system dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y curl apt-transport-https unixodbc-dev gnupg2
-          curl https://packages.microsoft.com/keys/microsoft.asc | sudo apt-key add -
-          curl https://packages.microsoft.com/config/ubuntu/22.04/prod.list | sudo tee /etc/apt/sources.list.d/msprod.list
-          sudo apt-get update
-          sudo ACCEPT_EULA=Y apt-get install -y msodbcsql18 mssql-tools18
-
-      - name: Install Python dependencies
-        run: |
-          pip install -r GPD_back/requirements.txt
-          pip install pytest pytest-django
-
-      - name: Wait for SQL Server to be ready
-        run: |
-          echo "Waiting for SQL Server container to be healthy..."
-          for i in {1..40}; do
-            if /opt/mssql-tools18/bin/sqlcmd -S localhost,1433 -U sa -P 'YourStrong!Pass123' -Q "SELECT 1" -C -b > /dev/null 2>&1; then
-              echo "✅ SQL Server is ready!"
-              exit 0
-            fi
-            echo "Attempt $i/40 — waiting 5s..."
-            sleep 5
-          done
-          echo "❌ SQL Server never became ready"
-          exit 1
-      - name: Run migrations
-        working-directory: GPD_back
-        env:
-          DB_ENGINE: mssql
-          DB_NAME: tempdb
-          DB_USER: sa
-          DB_PASSWORD: YourStrong!Pass123
-          DB_HOST: 127.0.0.1
-          DB_PORT: 1433
-          DB_ODBC_DRIVER: "ODBC Driver 18 for SQL Server"
-          DB_TRUST_SERVER_CERTIFICATE: "yes"
-        run: python manage.py migrate
-
-      - name: Run tests
-        working-directory: GPD_back
-        env:
-          DB_ENGINE: mssql
-          DB_NAME: tempdb
-          DB_USER: sa
-          DB_PASSWORD: YourStrong!Pass123
-          DB_HOST: localhost
-          DB_PORT: 1433
-          DB_ODBC_DRIVER: "ODBC Driver 18 for SQL Server"
-          DB_TRUST_SERVER_CERTIFICATE: "yes"
-        run: |
-          pytest tests/test_unit.py tests/test_integration.py -v   # ═════════════════════════════════════════════
-  # 🎭 3. E2E TESTING (PLAYWRIGHT)
-  # ═════════════════════════════════════════════
-  e2e:
-    name: 🎭 E2E Tests (Playwright)
-    runs-on: ubuntu-latest
-    needs: tests
-
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Setup Python
-        uses: actions/setup-python@v5
+      - uses: actions/setup-python@v5
         with:
           python-version: ${{ env.PYTHON_VERSION }}
-
-      - name: Install dependencies
+          cache: pip
+          cache-dependency-path: GPD_back/requirements-dev.txt
+      - name: Install ODBC driver
         run: |
-          pip install -r GPD_back/requirements.txt
-          pip install pytest-playwright
-          playwright install chromium --with-deps
-
-      # ✅ FIX DB
-      - name: Set CI environment (SQLite safe mode)
-        run: |
-          echo "DB_ENGINE=django.db.backends.sqlite3" >> GPD_back/.env
-          echo "DB_NAME=:memory:" >> GPD_back/.env
-
-      - name: Run migrations
-        working-directory: GPD_back
-        env:
-          DB_ENGINE: mssql
-          DB_NAME: tempdb
-          DB_USER: sa
-          DB_PASSWORD: YourStrong!Pass123
-          DB_HOST: 127.0.0.1
-          DB_PORT: 1433
-          DB_ODBC_DRIVER: "ODBC Driver 18 for SQL Server"
-          DB_TRUST_SERVER_CERTIFICATE: "yes"
-        run: python manage.py migrate
-      - name: Run Playwright tests
+          curl -fsSL https://packages.microsoft.com/keys/microsoft.asc | sudo gpg --dearmor -o /usr/share/keyrings/microsoft.gpg
+          echo "deb [signed-by=/usr/share/keyrings/microsoft.gpg] https://packages.microsoft.com/ubuntu/22.04/prod jammy main" | sudo tee /etc/apt/sources.list.d/mssql.list
+          sudo apt-get update
+          sudo ACCEPT_EULA=Y apt-get install -y msodbcsql18 unixodbc-dev
+      - run: pip install -r GPD_back/requirements-dev.txt
+      - name: Migrate + seed
         working-directory: GPD_back
         run: |
-          pytest tests/test_e2e.py -v -m e2e \
-            --base-url http://localhost:8000
-
-  # ═════════════════════════════════════════════
-  # ⚡ 4. PERFORMANCE TEST (LOCUST)
-  # ═════════════════════════════════════════════
-  performance:
-    name: ⚡ Performance Testing (Locust)
-    runs-on: ubuntu-latest
-    needs: tests
-
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Install Locust
-        run: pip install locust
-
-      - name: Start server (background)
+          python manage.py migrate
+          python manage.py shell <<'PY'
+          from django.contrib.auth import get_user_model
+          from apps.plans.models import Plan
+          U = get_user_model()
+          plan, _ = Plan.objects.get_or_create(name='Starter', defaults=dict(
+              price='0.00', checks_per_month=10, max_sources=5, max_documents=3,
+              allowed_formats=['pdf','docx','txt'], is_active=True))
+          for email, role in (('user@example.com','user'), ('admin@example.com','admin')):
+              u, _ = U.objects.get_or_create(email=email, defaults=dict(
+                  name=role.title(), plan=plan, role=role, status='active', is_email_verified=True))
+              u.set_password('StrongPass123!'); u.save()
+          PY
+      - name: Start server
         working-directory: GPD_back
         run: |
-          pip install -r requirements.txt
-          python manage.py migrate --run-syncdb
-          python manage.py runserver 0.0.0.0:8000 &
-          sleep 10
-
-      - name: Run performance test
+          nohup python manage.py runserver 0.0.0.0:8000 --noreload > ../django.log 2>&1 &
+          for i in $(seq 1 30); do curl -sf http://127.0.0.1:8000/api/plans/ >/dev/null && exit 0; sleep 2; done
+          cat ../django.log; exit 1
+      - name: Run Locust
+        working-directory: GPD_back
+        run: >
+          locust -f locustfile.py --headless -u 50 -r 5 --run-time 60s
+          --host http://127.0.0.1:8000 --csv=../locust --only-summary
+      - name: Enforce thresholds (error rate < 1%, p95 < 2000ms)
         run: |
-          locust -f test_performance.py \
-          --headless -u 10 -r 2 --run-time 30s \
-          --host http://localhost:8000 \
-          --html report.html
-
-      - name: Upload report
-        uses: actions/upload-artifact@v4
+          python - <<'PY'
+          import csv, sys
+          rows = list(csv.DictReader(open("locust_stats.csv")))
+          t = next(r for r in rows if r["Name"] == "Aggregated")
+          reqs, fails, p95 = int(t["Request Count"]), int(t["Failure Count"]), float(t["95%"])
+          rate = 100 * fails / max(reqs, 1)
+          print(f"requests={reqs} failures={fails} ({rate:.2f}%) p95={p95}ms rps={t['Requests/s']}")
+          if rate > 1 or p95 > 2000:
+              sys.exit("Performance thresholds violated")
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
         with:
           name: locust-report
-          path: report.html
+          path: |
+            locust_*.csv
+            django.log
+
+  # ───────────────────────── Single required check ─────────────────────────
+  ci-success:
+    name: CI passed
+    runs-on: ubuntu-latest
+    if: always()
+    needs: [secrets-scan, backend, ai-lint, frontend, docker-build, performance]
+    steps:
+      - name: Fail if any required job failed
+        run: |
+          echo '${{ toJSON(needs) }}' | python3 -c "
+          import json,sys
+          bad=[k for k,v in json.load(sys.stdin).items() if v['result'] in ('failure','cancelled')]
+          sys.exit(f'Failed: {bad}') if bad else print('All required jobs OK')"

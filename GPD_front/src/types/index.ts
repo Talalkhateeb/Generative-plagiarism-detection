@@ -46,7 +46,7 @@ export interface DocumentResult {
   matched_sources:     MatchedSource[]  // sorted most suspicious first
   highlighted_segments: HighlightSegment[]
   plagiarism_checked: boolean
-  ai_score: number | null
+  ai_result: boolean | null
   ai_segments: AISegment[]
   created_at:          string
 }

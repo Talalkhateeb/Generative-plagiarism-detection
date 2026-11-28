@@ -18,7 +18,7 @@ from django.db import models
 class DocumentResult(models.Model):
     """
     One result per document per submission.
-    Class Diagram: result(-id, -w_id, -plagiarism_score, -source retrieved_sources[] , -ai_score[])
+    Class Diagram: result(-id, -w_id, -plagiarism_score, -source retrieved_sources[] , -ai_result[])
     """
     submission          = models.ForeignKey(
         'submissions.Submission', on_delete=models.CASCADE, related_name='document_results'
@@ -37,8 +37,8 @@ class DocumentResult(models.Model):
     segments_json       = models.JSONField(default=list,
                           help_text='[{text, highlight, source?}] for frontend highlighting')
     created_at          = models.DateTimeField(auto_now_add=True)
-    ai_score         = models.FloatField(null=True, blank=True,
-                       help_text='0-100 AI-likelihood, null = not analysed')
+    ai_result         = models.BooleanField(null=True, blank=True,
+                       help_text='Is AI-likelihood, null = not analysed')
     ai_segments_json = models.JSONField(default=list, blank=True)
 
     class Meta:
@@ -77,7 +77,7 @@ class DocumentResult(models.Model):
             'highlighted_segments': self.segments_json or [
                 {'text': self.highlighted_text or 'No highlighted text available.', 'highlight': False}
             ],
-            'ai_score': self.ai_score,
+            'ai_result': self.ai_result,
         }
 
 

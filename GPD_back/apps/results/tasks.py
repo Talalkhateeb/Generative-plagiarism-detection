@@ -90,7 +90,14 @@ def analyze_submission(self, submission_id: int):
         
         if not documents:
             raise ValueError('No documents in submission')
+        if settings.MOCK_AI:
+           from apps.results.mock import build_mock_result
+           from apps.results.views import save_ai_result
+        for document in documents:
+          save_ai_result(build_mock_result(submission, document, sources))
+          return {'status': 'mock-completed', 'documents': len(documents)}
 
+        
         for document in documents:
             # Fire-and-forget — AI will POST back to /api/results/callback/
             _send_to_ai(submission, document, sources)
