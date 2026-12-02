@@ -250,3 +250,15 @@ class ResetPasswordView(APIView):
         s.is_valid(raise_exception=True)
         s.save()
         return Response({'message': 'Password reset successfully.'})
+class ChangePlanView(APIView):
+    """POST /api/auth/change-plan/  Body: { plan_id }"""
+    permission_classes = [IsAuthenticated, IsActiveUser]
+
+    def post(self, request):
+        from apps.plans.models import Plan
+        plan = Plan.objects.filter(pk=request.data.get('plan_id'), is_active=True).first()
+        if not plan:
+            return Response({'error': 'Invalid plan.'}, status=status.HTTP_400_BAD_REQUEST)
+        request.user.plan = plan
+        request.user.save(update_fields=['plan'])
+        return Response({'plan': plan.name})

@@ -1,10 +1,10 @@
-import { useState, useEffect } from 'react'
+import React, { useState, useEffect } from 'react'
 import { useParams, useNavigate, useLocation } from 'react-router-dom'
 import {
   ChevronLeft, Send, AlertTriangle, CheckCircle,
   FileText, ChevronDown, ChevronUp, Download
 } from 'lucide-react'
-import { Card, Badge, Button, FileRow, DropZone, Alert, ScoreRing } from '@/app/components/ui'
+import { Card, Badge, Button, FileRow, DropZone, Alert } from '@/app/components/ui'
 import { useWorkspaces } from '@/app/context/WorkspaceContext'
 import type { Source, Document, DocumentResult, Submission } from '@/types'
 import { workspacesAPI } from '@/services/api'
@@ -37,119 +37,116 @@ function aiBadgeVariant(score: number): 'danger' | 'warning' | 'success' {
   return 'success'
 }
 
-// ── Per-document result card ───────────────────────────────────────────────────
-function DocumentResultCard({ result }: { result: DocumentResult }) {
-  
-  const [expanded, setExpanded] = useState(false)
-  const hasAi = result.ai_result !== null && result.ai_result !== undefined
-  const aiSegments = result.ai_segments ?? []
+// ── Helpers ────────────────────────────────────────────────────────────────────
+// File-level AI score = word-weighted mean of paragraph probabilities (0-100)
+const aiScore = (r: DocumentResult) => {
+  const segs = r.ai_segments ?? []
+  const w = segs.reduce((a, s) => a + (s.words || 1), 0)
+  return w ? Math.round(segs.reduce((a, s) => a + s.ai_probability * (s.words || 1), 0) / w) : 0
+}
+const segHit = (s: any, t: number) => !!s.highlight && (s.match_percentage ?? 100) >= t
+const plagSegs = (r: DocumentResult, t = 0) => (r.highlighted_segments ?? []).filter((s: any) => segHit(s, t))
+const hasAiData = (r: DocumentResult) => (r.ai_segments ?? []).length > 0 || (r.ai_result !== null && r.ai_result !== undefined)
+const isSuspicious = (r: DocumentResult, aiT: number, plagT: number) =>
+  (r.plagiarism_checked && plagSegs(r, plagT).length > 0) ||
+  (hasAiData(r) && (r.ai_segments ?? []).some(sg => sg.ai_probability >= aiT))
 
+const SRC_COLORS = [
+  { bg: 'rgba(250,204,21,0.25)',  fg: '#eab308' },  // yellow
+  { bg: 'rgba(217,70,239,0.22)',  fg: '#d946ef' },  // magenta
+  { bg: 'rgba(34,211,238,0.22)',  fg: '#06b6d4' },  // cyan
+  { bg: 'rgba(251,146,60,0.25)',  fg: '#f97316' },  // orange
+  { bg: 'rgba(74,222,128,0.22)',  fg: '#22c55e' },  // green
+  { bg: 'rgba(96,165,250,0.25)',  fg: '#3b82f6' },  // blue
+]
+
+// ── Threshold slider (0-100) ────────────────────────────────────────────────────
+function ThresholdSlider({ label, value, onChange, accent }:
+  { label: string; value: number; onChange: (n: number) => void; accent: string }) {
+  return (
+    <Card className="p-3">
+      <div className="flex items-center justify-between text-xs mb-1.5">
+        <span className="font-semibold">{label}</span>
+        <span className="font-mono font-bold">{value}%</span>
+      </div>
+      <input type="range" min={0} max={100} value={value}
+        onChange={e => onChange(Number(e.target.value))} className={`w-full ${accent}`} />
+      <div className="flex justify-between text-[10px] text-muted-foreground"><span>0</span><span>100</span></div>
+    </Card>
+  )
+}
+
+// ── Collapsible row: "D1 ▼ : score" ─────────────────────────────────────────────
+function DocRow({ name, badge, children }: { name: string; badge: React.ReactNode; children: React.ReactNode }) {
+  const [open, setOpen] = useState(false)
   return (
     <Card className="overflow-hidden">
-      <button
-        className="w-full flex items-center justify-between p-4 hover:bg-secondary/40 transition-colors text-left"
-        onClick={() => setExpanded(p => !p)}
-      >
-        <div className="flex items-center gap-3 min-w-0">
-          <FileText size={16} className="text-muted-foreground flex-shrink-0" />
-          <span className="font-medium text-sm truncate">{result.document_name}</span>
+      <button className="w-full flex items-center justify-between p-3 hover:bg-secondary/40 transition-colors text-left"
+        onClick={() => setOpen(p => !p)}>
+        <div className="flex items-center gap-2 min-w-0">
+          {open ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
+          <FileText size={15} className="text-muted-foreground flex-shrink-0" />
+          <span className="text-sm font-medium truncate">{name}</span>
         </div>
-        <div className="flex items-center gap-3 flex-shrink-0 ml-3">
-          {result.plagiarism_checked && (
-            <Badge variant={scoreBadgeVariant(result.plagiarism_score)}>
-              {result.plagiarism_score}% plagiarism
-            </Badge>
-          )}
-          {hasAi && (
-            <Badge variant={aiBadgeVariant(result.ai_result as boolean ? 100 : 0)}>
-              {result.ai_result ? 'AI-likely' : 'Not AI-likely'}
-            </Badge>
-          )}
-          {expanded ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
-        </div>
+        <div className="flex-shrink-0 ml-3">{badge}</div>
       </button>
-
-      {expanded && (
-        <div className="border-t border-border p-4 space-y-4">
-          {result.plagiarism_checked && (
-            <div className="flex items-center gap-6">
-              <ScoreRing score={result.plagiarism_score} />
-              <div className="flex-1 space-y-2">
-                <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wide">
-                  Most Suspicious Sources
-                </p>
-                {result.matched_sources.length === 0 ? (
-                  <p className="text-xs text-muted-foreground">No significant matches found.</p>
-                ) : (
-                  result.matched_sources.map((ms, i) => (
-                    <div key={i}>
-                      <div className="flex justify-between text-xs mb-1">
-                        <span className="text-muted-foreground truncate pr-4">{ms.source}</span>
-                        <span className="font-bold font-mono flex-shrink-0" style={{ color: ms.color }}>{ms.match}%</span>
-                      </div>
-                      <div className="h-1.5 rounded-full bg-secondary">
-                        <div className="h-full rounded-full transition-all duration-700"
-                          style={{ width: `${Math.min(ms.match * 3, 100)}%`, backgroundColor: ms.color }} />
-                      </div>
-                    </div>
-                  ))
-                )}
-              </div>
-            </div>
-          )}
-
-          {result.plagiarism_checked && result.highlighted_segments.filter((s:any) => s.highlight).length > 0 && (
-            <div>
-              <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wide mb-2">
-                Plagiarised Paragraphs
-              </p>
-              <div className="space-y-3 max-h-72 overflow-y-auto">
-                {result.highlighted_segments.filter((s:any) => s.highlight).map((seg:any, i:number) => (
-                  <div key={i} className="rounded-lg border-l-4 border-amber-400 bg-amber-400/10 p-3">
-                    <div className="flex items-center justify-between mb-1.5">
-                      <span className="text-xs font-semibold text-amber-500 truncate pr-2">
-                        Matched: {seg.source ?? 'Unknown source'}
-                      </span>
-                      {seg.match_percentage && (
-                        <span className="text-xs font-mono font-bold text-amber-500 flex-shrink-0">
-                          {seg.match_percentage}%
-                        </span>
-                      )}
-                    </div>
-                    <p className="text-sm leading-6 text-foreground/80">{seg.text}</p>
-                  </div>
-                ))}
-              </div>
-              <p className="text-xs text-muted-foreground mt-2 flex items-center gap-1">
-                <AlertTriangle size={11} /> Only plagiarised paragraphs are shown
-              </p>
-            </div>
-          )}
-
-          {hasAi && (
-            <div>
-              <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wide mb-2">
-                AI-Generated Content Analysis
-              </p>
-              <div className="space-y-3 max-h-72 overflow-y-auto">
-                {aiSegments.filter(s => s.is_ai).map((seg, i) => (
-                  <div key={i} className="rounded-lg border-l-4 border-violet-400 bg-violet-400/10 p-3">
-                    <span className="text-xs font-mono font-bold text-violet-400">{seg.ai_probability}% likely AI</span>
-                    <p className="text-sm leading-6 text-foreground/80 mt-1">{seg.text}</p>
-                  </div>
-                ))}
-                {!aiSegments.some(s => s.is_ai) && (
-                  <p className="text-xs text-muted-foreground">No sections flagged as AI-generated.</p>
-                )}
-              </div>
-              <p className="text-xs text-muted-foreground mt-2 flex items-center gap-1">
-                <AlertTriangle size={11} /> Probabilistic indicator only, not conclusive proof.
-              </p>
-            </div>
-          )}
-        </div>
-      )}
+      {open && <div className="border-t border-border p-4">{children}</div>}
     </Card>
+  )
+}
+
+// ── Plagiarism: all paragraphs, matched ones coloured per source + legend ───────
+function PlagDocRow({ result, threshold }: { result: DocumentResult; threshold: number }) {
+  const segs = (result.highlighted_segments ?? []) as any[]
+  const sources = Array.from(new Set(segs.filter(s => s.highlight && s.source).map(s => s.source as string)))
+  const color = (src?: string) => SRC_COLORS[Math.max(0, sources.indexOf(src ?? '')) % SRC_COLORS.length]
+  return (
+    <DocRow name={result.document_name}
+      badge={<Badge variant={scoreBadgeVariant(result.plagiarism_score)}>{result.plagiarism_score}%</Badge>}>
+      <div className="space-y-2 max-h-96 overflow-y-auto">
+        {segs.map((s, i) => (
+          <p key={i} className="text-sm leading-6 rounded-md px-3 py-2"
+            style={segHit(s, threshold) ? { backgroundColor: color(s.source).bg } : undefined}>
+            <span className="text-xs font-mono text-muted-foreground mr-2">P{i + 1}</span>
+            {segHit(s, threshold) && s.match_percentage != null && (
+              <span className="text-xs font-mono font-bold mr-2" style={{ color: color(s.source).fg }}>{s.match_percentage}%</span>
+            )}
+            {s.text}
+          </p>
+        ))}
+      </div>
+      <div className="mt-3 space-y-1">
+        {sources.map((src, i) => (
+          <div key={src} className="flex items-center gap-2 text-xs">
+            <span className="w-3 h-3 rounded-sm" style={{ backgroundColor: SRC_COLORS[i % SRC_COLORS.length].fg }} />
+            <span className="font-semibold">Source{i + 1}</span>
+            <span className="text-muted-foreground truncate">= {src}</span>
+          </div>
+        ))}
+      </div>
+    </DocRow>
+  )
+}
+
+// ── AI: all paragraphs, those >= threshold highlighted ──────────────────────────
+function AiDocRow({ result, threshold }: { result: DocumentResult; threshold: number }) {
+  return (
+    <DocRow name={result.document_name}
+      badge={<Badge variant={aiBadgeVariant(aiScore(result))}>{aiScore(result)}%</Badge>}>
+      <div className="space-y-2 max-h-96 overflow-y-auto">
+        {(result.ai_segments ?? []).map((s, i) => {
+          const hit = s.ai_probability >= threshold
+          return (
+            <p key={i} className="text-sm leading-6 rounded-md px-3 py-2"
+              style={hit ? { backgroundColor: `rgba(34,197,94,${0.15 + (s.ai_probability / 100) * 0.35})` } : undefined}>
+              <span className="text-xs font-mono text-muted-foreground mr-2">P{i + 1}</span>
+              {hit && <span className="text-xs font-mono font-bold text-emerald-500 mr-2">{s.ai_probability}% AI</span>}
+              {s.text}
+            </p>
+          )
+        })}
+      </div>
+    </DocRow>
   )
 }
 
@@ -172,6 +169,8 @@ export default function WorkspaceDetailPage() {
   const [loading,     setLoading]     = useState(true)
   const [runPlag,     setRunPlag]     = useState(true)
   const [runAi,       setRunAi]       = useState(false)
+  const [aiThreshold, setAiThreshold] = useState(50)
+  const [plagThreshold, setPlagThreshold] = useState(0)
 
   const wsId = Number(id)
 
@@ -389,45 +388,28 @@ export default function WorkspaceDetailPage() {
 
       addLine(`Workspace: ${wsName}`, 11, true)
       addLine(`Generated: ${new Date().toLocaleString()}`, 10, false, '#666666')
-      addLine(`Documents analysed: ${results.length}`, 10, false, '#666666')
+      addLine(`Suspicious files: ${results.filter(r => isSuspicious(r, aiThreshold, plagThreshold)).length} of ${results.length}  (plagiarism ≥ ${plagThreshold}%, AI ≥ ${aiThreshold}%)`, 10, false, '#666666')
       gap(8)
 
       doc.setDrawColor(200, 200, 200); doc.line(15, y, pageW - 15, y); gap(8)
 
-      // One section per document
-      results.forEach((r, idx) => {
-        addLine(`Document ${idx + 1}: ${r.document_name}`, 13, true)
+      // Suspicious files only, ranked by worst score
+      const sus = results
+        .filter(r => isSuspicious(r, aiThreshold, plagThreshold))
+        .sort((x, y) => Math.max(y.plagiarism_score, aiScore(y)) - Math.max(x.plagiarism_score, aiScore(x)))
+
+      sus.forEach((r, idx) => {
+        addLine(`${idx + 1}. ${r.document_name}`, 13, true)
         gap(2)
-
-        if (r.plagiarism_checked) {
-          const riskLabel = r.plagiarism_score >= 30 ? 'HIGH RISK' : r.plagiarism_score >= 15 ? 'MEDIUM RISK' : 'LOW RISK'
-          const riskColor = r.plagiarism_score >= 30 ? '#ef4444' : r.plagiarism_score >= 15 ? '#f97316' : '#22c55e'
-          addLine(`Plagiarism: ${r.plagiarism_score}%  |  Original: ${r.original_percentage}%  |  ${riskLabel}`, 11, false, riskColor)
-          gap(4)
-          addLine('Matched Sources (sorted by similarity):', 10, true)
-          gap(2)
-          if (r.matched_sources.length === 0) {
-            addLine('  No significant matches found.', 10, false, '#666666')
-          } else {
-            r.matched_sources.forEach((ms, i) => {
-              const bar = '█'.repeat(Math.max(1, Math.round(ms.match / 5)))
-              addLine(`  ${i + 1}. ${ms.source}  →  ${ms.match}%  ${bar}`, 10)
-            })
-          }
-          gap(4)
+        if (hasAiData(r)) { addLine(`AI score: ${aiScore(r)}%`, 11, true, '#7c3aed'); gap(2) }
+        if (r.plagiarism_checked && r.matched_sources.length > 0) {
+          addLine('Plagiarism source ranking:', 10, true)
+          r.matched_sources.forEach((ms, i) => addLine(`  #${i + 1}  ${ms.source}  -  ${ms.match}%`, 10))
         }
-
-        if (r.ai_result !== null && r.ai_result !== undefined) {
-          const flagged = (r.ai_segments ?? []).filter(s => s.is_ai).length
-          addLine(`AI-likelihood: ${r.ai_result ? 'AI-likely' : 'Not AI-likely'}  |  Flagged sections: ${flagged}`, 11, false, '#7c3aed')
-          addLine('Probabilistic indicator only, not conclusive proof.', 9, false, '#666666')
-        }
-
         gap(6)
-        if (idx < results.length - 1) {
-          doc.setDrawColor(220, 220, 220); doc.line(15, y, pageW - 15, y); gap(8)
-        }
+        if (idx < sus.length - 1) { doc.setDrawColor(220, 220, 220); doc.line(15, y, pageW - 15, y); gap(8) }
       })
+      if (sus.length === 0) addLine('No suspicious files found.', 11, false, '#666666')
 
       gap(10)
       doc.setFontSize(9); doc.setTextColor('#aaaaaa')
@@ -440,6 +422,10 @@ export default function WorkspaceDetailPage() {
   }
 
   const plagResults = results ? results.filter(r => r.plagiarism_checked) : []
+  const anyAi = !!results?.some(hasAiData)
+  const anyPlag = !!results?.some(r => r.plagiarism_checked)
+  const plagList = results ? results.filter(r => r.plagiarism_checked && plagSegs(r, plagThreshold).length > 0).sort((x, y) => y.plagiarism_score - x.plagiarism_score) : []
+  const aiList = results ? results.filter(r => hasAiData(r) && (r.ai_segments ?? []).some(sg => sg.ai_probability >= aiThreshold)).sort((x, y) => aiScore(y) - aiScore(x)) : []
   const worstScore = plagResults.length ? Math.max(...plagResults.map(r => r.plagiarism_score)) : null
 
   return (
@@ -518,10 +504,26 @@ export default function WorkspaceDetailPage() {
               </div>
             </div>
           </Card>
-          <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wide px-1">
-            Results — click a document to expand
-          </p>
-          {results.map(r => <DocumentResultCard key={r.document_id} result={r} />)}
+          {anyPlag && (
+            <div className="space-y-2">
+              <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wide px-1">
+                Plagiarism — {plagList.length} suspicious file{plagList.length !== 1 ? 's' : ''}
+              </p>
+              <ThresholdSlider label="Plagiarism threshold (paragraph match %)" value={plagThreshold}
+                onChange={setPlagThreshold} accent="accent-amber-500" />
+              {plagList.map(r => <PlagDocRow key={r.document_id} result={r} threshold={plagThreshold} />)}
+            </div>
+          )}
+          {anyAi && (
+            <div className="space-y-2">
+              <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wide px-1">
+                AI detection — {aiList.length} suspicious file{aiList.length !== 1 ? 's' : ''}
+              </p>
+              <ThresholdSlider label="AI threshold (paragraph AI %)" value={aiThreshold}
+                onChange={setAiThreshold} accent="accent-emerald-500" />
+              {aiList.map(r => <AiDocRow key={r.document_id} result={r} threshold={aiThreshold} />)}
+            </div>
+          )}
         </div>
       )}
 

@@ -1,4 +1,4 @@
-# GPD.AI Django Backend
+# GPDetect Django Backend
 
 ## Setup And Run
 

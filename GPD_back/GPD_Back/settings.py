@@ -1,5 +1,5 @@
 """
-GPD.AI — Django Settings
+GPDetect — Django Settings
 Backend for Plagiarism Detection System
 """
 
@@ -215,7 +215,7 @@ EMAIL_USE_TLS       = True
 EMAIL_TIMEOUT = 20
 EMAIL_HOST_USER     = os.environ.get('EMAIL_HOST_USER', '')      # your@gmail.com
 EMAIL_HOST_PASSWORD = os.environ.get('EMAIL_HOST_PASSWORD', '')  # Gmail app password
-DEFAULT_FROM_EMAIL  = os.environ.get('DEFAULT_FROM_EMAIL', 'GPD.AI <engtalaalkhateeb2004@gmail.com>')
+DEFAULT_FROM_EMAIL  = os.environ.get('DEFAULT_FROM_EMAIL', 'GPDetect <engtalaalkhateeb2004@gmail.com>')
 '''
 EMAIL_BACKEND = 'django.core.mail.backends.smtp.EmailBackend'
 

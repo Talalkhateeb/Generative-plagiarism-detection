@@ -3,7 +3,7 @@ from rest_framework_simplejwt.views import TokenRefreshView
 from .views import (
     LoginView, SendOTPView, VerifyOTPView, ResendOTPView,
     LogoutView, MeView, ChangePasswordView, DeleteAccountView,
-    ForgotPasswordView, ResetPasswordView
+    ForgotPasswordView, ResetPasswordView,ChangePlanView   
 )
 
 urlpatterns = [
@@ -26,4 +26,6 @@ urlpatterns = [
     #forgetten password
     path('password-reset/send-otp/', ForgotPasswordView.as_view(), name='password-reset-send'),
     path('password-reset/confirm/',  ResetPasswordView.as_view(),  name='password-reset-confirm'),
+    #change plan
+    path('change-plan/', ChangePlanView.as_view(), name='change-plan'),
 ]

@@ -1,5 +1,5 @@
 """
-GPD.AI — Main URL Configuration
+GPDetect — Main URL Configuration
 
 URL Structure:
   POST   /api/auth/register/            → Register new user (with plan)

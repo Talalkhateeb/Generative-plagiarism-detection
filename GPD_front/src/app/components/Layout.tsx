@@ -1,11 +1,12 @@
 import { Outlet, NavLink, useNavigate } from 'react-router-dom'
-import { useState } from 'react'
+import { useState,useEffect } from 'react'
 import { LayoutDashboard, FolderOpen, History, User, Shield, Users, Menu, X, LogOut } from 'lucide-react'
 import { useAuth } from '@/app/context/AuthContext'
 import { useTheme } from '@/app/context/ThemeContext'
 import { ThemeToggle } from '@/app/components/ui'
 import { cn } from '@/lib/utils'
-
+import { Button, Modal } from '@/app/components/ui'   // merge with the existing ui import
+import { plansAPI, authAPI } from '@/services/api'
 const USER_NAV = [
   { to: '/', label: 'Dashboard', icon: LayoutDashboard, end: true },
   { to: '/workspaces', label: 'Workspaces', icon: FolderOpen },
@@ -20,12 +21,28 @@ const ADMIN_NAV = [
 ]
 
 export default function Layout() {
-  const { user, logout } = useAuth()
+  const { user, logout,updateProfile  } = useAuth()
   const { theme, toggleTheme } = useTheme()
   const navigate = useNavigate()
   const [open, setOpen] = useState(false)
   const nav = user?.role === 'admin' ? ADMIN_NAV : USER_NAV
+const [showPlans, setShowPlans] = useState(false)
+const [plans, setPlans] = useState<any[]>([])
+const [saving, setSaving] = useState(false)
 
+const openPlans = () => {
+  setShowPlans(true)
+  plansAPI.list().then(r => setPlans(r.data.results ?? r.data)).catch(() => {})
+}
+const choosePlan = async (p: any) => {
+  if (p.name === user?.plan) return
+  setSaving(true)
+  try {
+    await authAPI.changePlan(p.id)
+    await updateProfile({ plan: p.name })
+    setShowPlans(false)
+  } finally { setSaving(false) }
+}
   const handleLogout = () => { logout(); navigate('/login', { replace: true }) }
 
   return (
@@ -79,13 +96,14 @@ export default function Layout() {
           {/* User plan */}
           {user?.role !== 'admin' && user?.plan && (
             <div className="p-3 border-t border-sidebar-border">
-              <div className="p-3 rounded-xl bg-sidebar-accent">
-                <div className="flex justify-between items-center">
+              <button onClick={openPlans}
+                className="w-full text-left p-3 rounded-xl bg-sidebar-accent hover:ring-1 hover:ring-primary/40 transition">
+                 <div className="flex justify-between items-center">
                   <span className="text-xs font-semibold text-foreground">{user.plan} Plan</span>
                   <span className="text-xs text-primary font-mono capitalize">{user.status}</span>
-                </div>
-                <p className="text-xs text-muted-foreground mt-1">Active subscription</p>
-              </div>
+                  </div>
+                  <p className="text-xs text-muted-foreground mt-1">Click to change plan</p>
+              </button>
             </div>
           )}
           <div className="p-3 border-t border-sidebar-border">
@@ -100,6 +118,25 @@ export default function Layout() {
           <Outlet/>
         </main>
       </div>
+      <Modal isOpen={showPlans} onClose={() => setShowPlans(false)} title="Change Plan">
+  <div className="space-y-2">
+    {plans.map(p => (
+      <button key={p.id} disabled={saving} onClick={() => choosePlan(p)}
+        className={`w-full text-left p-3.5 rounded-xl border transition-all ${
+          p.name === user?.plan ? 'border-primary bg-primary/10' : 'border-border hover:border-primary/40'}`}>
+        <div className="flex justify-between">
+          <span className="font-semibold text-sm">{p.name}{p.name === user?.plan && ' (current)'}</span>
+          <span className="text-primary font-mono text-sm">${p.price}/mo</span>
+        </div>
+        <p className="text-xs text-muted-foreground mt-0.5">
+          {p.checks_per_month === -1 ? 'Unlimited' : p.checks_per_month} checks/month ·{' '}
+          {p.max_sources === -1 ? '∞' : p.max_sources} sources ·{' '}
+          {p.max_documents === -1 ? '∞' : p.max_documents} docs
+        </p>
+      </button>
+    ))}
+  </div>
+</Modal>
     </div>
   )
 }

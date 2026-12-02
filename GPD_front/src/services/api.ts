@@ -1,5 +1,5 @@
 /**
- * GPD.AI — API Service
+ * GPDetect — API Service
  */
 import axios, { type AxiosError } from 'axios'
 
@@ -70,6 +70,7 @@ resetPassword: (email: string, otp_code: string, new_password: string, confirm_p
 
   deleteAccount: (password: string) =>
     api.delete('/auth/me/delete/', { data: { password } }),
+  changePlan: (plan_id: number) => api.post('/auth/change-plan/', { plan_id }),
 }
 
 // ── Plans ─────────────────────────────────────────────────────────────────────
