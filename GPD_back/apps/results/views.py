@@ -30,12 +30,7 @@ import logging
 
 logger = logging.getLogger(__name__)
 def save_ai_result(data):
-    """Shared by the HTTP callback and mock mode. Returns (body, http_status)."""
-    # ... move the existing body of AIResultCallbackView.post here,
-    # replacing `return Response(X, status=N)` with `return X, N`
-    # and `return Response(X)` with `return X, 200`
-   
-
+    """Shared by the HTTP callback Returns (body, http_status)."""
     submission_id  = data.get('submission_id')
     document_id    = data.get('document_id')
     plagiarism_score = data.get('plagiarism_score') or 0.0

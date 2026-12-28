@@ -6,6 +6,8 @@
 {
   "submission_id": 5,
   "document_id": 1,
+  "run_plagiarism": true,
+  "run_ai": true,
   "document_name": "thesis.pdf",
   "document_url": "http://127.0.0.1:9000/veritas/documents/1/uuid.pdf?token=...",
   "sources": [
@@ -40,8 +42,19 @@
   "highlighted_paragraphs": [
     {
       "text": "The fundamental principles of quantum mechanics...",
+      "highlight": true,
+
       "source": "paper1.pdf",
       "match_percentage": 15.0
+    }
+  ],
+  "ai_result": true,
+  "ai_segments": [
+    {
+      "text": "The fundamental principles of quantum mechanics...",
+      "ai_probability": 78.4,
+      "is_ai": true,
+      "words": 12
     }
   ]
 }
@@ -88,7 +101,8 @@ async def analyze(req: AnalyzeRequest):
         "original_percentage": 100 - result["score"],
         "matched_sources": result["matched_sources"],
         "highlighted_paragraphs": result["paragraphs"],
-    })
-
+        "ai_result": result.get("ai_result"),          # bool or None
+        "ai_segments": result.get("ai_segments", []),  # list of {text, ai_probability, is_ai, words}
+})
     return {"status": "processing"}
 ```
