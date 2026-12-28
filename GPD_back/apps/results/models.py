@@ -40,7 +40,9 @@ class DocumentResult(models.Model):
     ai_result         = models.BooleanField(null=True, blank=True,
                        help_text='Is AI-likelihood, null = not analysed')
     ai_segments_json = models.JSONField(default=list, blank=True)
-
+    
+    plagiarism_done = models.BooleanField(default=False)
+    ai_done         = models.BooleanField(default=False)
     class Meta:
         ordering = ['-created_at']
         # One result per document per submission

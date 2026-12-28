@@ -21,7 +21,9 @@ from apps.workspaces.models import Source
 logger = logging.getLogger(__name__)
 from django.conf import settings
 
-AI_MODEL_URL = settings.AI_MODEL_URL
+AI_MODEL_URL  = settings.AI_MODEL_URL
+AI_DETECT_URL = settings.AI_DETECT_URL
+
 STORAGE_URL  = settings.STORAGE_SERVICE_URL
 
 
@@ -32,20 +34,16 @@ def _get_presigned_url(file_key: str) -> str:
     return r.json()["url"]
 
 
-def _send_to_ai(submission, document, sources) -> bool:
-    """
-    Send analysis request to AI Model.
-    Sends: workspace_id, doc id, source ids, and presigned URLs.
-    AI fetches files from MinIO directly — no file bytes sent here.
-    Returns True if AI accepted the request.
-    """
+
+def _send_plagiarism(submission, document, sources) -> bool:
+    if not AI_MODEL_URL:
+        raise ValueError('AI_MODEL_URL is not configured')
     payload = {
-        "submission_id":  submission.id,
-        "run_plagiarism": submission.run_plagiarism,
-        "run_ai":         submission.run_ai,
-        "document_id":    document.id,
-        "document_name":  document.name,
-        "document_url":   _get_presigned_url(document.file_key),
+        "pipeline":            "plagiarism",
+        "submission_id":       submission.id,
+        "document_id":         document.id,
+        "document_name":       document.name,
+        "document_url":        _get_presigned_url(document.file_key),
         "sources": [
             {
                 "source_id":   s.id,
@@ -54,29 +52,31 @@ def _send_to_ai(submission, document, sources) -> bool:
             }
             for s in sources
         ],
-        # Where AI should POST the result when done
         "result_callback_url": f"{settings.DJANGO_BASE_URL}/api/results/callback/",
     }
-
     r = requests.post(AI_MODEL_URL, json=payload, timeout=30)
     r.raise_for_status()
     return True
 
 
-
+def _send_ai_detection(submission, document) -> bool:
+    if not AI_DETECT_URL:
+        raise ValueError('AI_DETECT_URL is not configured')
+    payload = {
+        "pipeline":            "ai",
+        "submission_id":       submission.id,
+        "document_id":         document.id,
+        "document_name":       document.name,
+        "document_url":        _get_presigned_url(document.file_key),
+        "result_callback_url": f"{settings.DJANGO_BASE_URL}/api/results/callback/",
+    }
+    r = requests.post(AI_DETECT_URL, json=payload, timeout=30)
+    r.raise_for_status()
+    return True
 
 
 @shared_task(bind=True, max_retries=3)
 def analyze_submission(self, submission_id: int):
-    """
-    UC-5: Analyze Submission using AI Model.
-    Triggered by RabbitMQ via send_docs().
-
-    For each document:
-      1. Send doc + source URLs to AI Model
-      2. Poll storage service for result
-      3. Save DocumentResult to SQL DB
-    """
     try:
         submission = Submission.objects.select_related('workspace').get(pk=submission_id)
         submission.status = 'processing'
@@ -84,22 +84,25 @@ def analyze_submission(self, submission_id: int):
 
         documents = list(submission.documents.all())
         sources   = list(submission.sources.all())
-        
-        if submission.run_plagiarism and not sources:
-            raise ValueError('No sources in submission')
-        
+
         if not documents:
             raise ValueError('No documents in submission')
+        if submission.run_plagiarism and not sources:
+            raise ValueError('No sources in submission')
+        if not submission.run_plagiarism and not submission.run_ai:
+            raise ValueError('At least one of run_plagiarism or run_ai must be enabled')
 
-        
         for document in documents:
-            # Fire-and-forget — AI will POST back to /api/results/callback/
-            _send_to_ai(submission, document, sources)
+            if submission.run_plagiarism:
+                _send_plagiarism(submission, document, sources)
+            if submission.run_ai:
+                _send_ai_detection(submission, document)
 
-        # return is OUTSIDE the loop — all documents sent first
-        logger.info(f'Submission #{submission_id} sent to AI — {len(documents)} docs queued')
+        logger.info(
+            f'Submission #{submission_id} dispatched '
+            f'(plag={submission.run_plagiarism}, ai={submission.run_ai}, docs={len(documents)})'
+        )
         return {'status': 'processing', 'documents_queued': len(documents)}
-
     except Exception as exc:
         logger.error(f'Failed sending submission #{submission_id}: {exc}')
         try:

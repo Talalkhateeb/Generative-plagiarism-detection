@@ -17,7 +17,7 @@
       "source_url": "http://127.0.0.1:9000/veritas/sources/1/uuid.pdf?token=..."
     }
   ],
-  "result_callback_url": "http://127.0.0.1:8002/result"
+  "result_callback_url": "http://127.0.0.1:8002/result/callback"
 }
 ```
 

@@ -77,7 +77,7 @@ class Submission(models.Model):
         """Validate the submitted document extensions."""
         import os
 
-        allowed = ['.pdf', '.docx', '.doc', '.txt']
+        allowed = ['.pdf', '.docx',  '.txt']
         for doc in self.documents.all():
             _, ext = os.path.splitext(doc.name)
             if ext.lower() not in allowed:

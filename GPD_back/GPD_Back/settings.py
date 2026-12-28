@@ -196,8 +196,9 @@ CELERY_TASK_SERIALIZER = 'json'
 # ── Storage Microservice ──────────────────────────────────────────────────────
 STORAGE_SERVICE_URL = os.environ.get('STORAGE_SERVICE_URL', '')
 
-# ── AI Model ──────────────────────────────────────────────────────────────────
-AI_MODEL_URL = os.environ.get('AI_MODEL_URL', '')
+# ── AI Model Endpoints ────────────────────────────────────────────────────────
+AI_MODEL_URL  = os.environ.get('AI_MODEL_URL', '')   # e.g. http://<host>/analyze
+AI_DETECT_URL = os.environ.get('AI_DETECT_URL', '')  # e.g. http://<host>/detect-ai
 
 # ── Email Configuration ───────────────────────────────────────────────────────
 # For development: prints emails to the console instead of sending them
