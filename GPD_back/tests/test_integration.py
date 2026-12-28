@@ -5,19 +5,15 @@ and submission endpoints. Uses Django's APIClient against the full DRF stack.
 
 Run: pytest tests/test_integration.py -v
 """
-import pytest
 from django.test import TestCase
-from django.urls import reverse
-from rest_framework.test import APIClient
 from rest_framework import status
+from rest_framework.test import APIClient
 
-from apps.accounts.models import User, OTPVerification
+from apps.accounts.models import User
 from apps.plans.models import Plan
-from apps.workspaces.models import Workspace, Document, Source
 from apps.submissions.models import Submission
-from unittest.mock import patch
+from apps.workspaces.models import Workspace
 
-@patch("apps.results.tasks.run_check.delay")
 
 # ══════════════════════════════════════════════════════════════════════════════
 # HELPERS
@@ -26,8 +22,9 @@ from unittest.mock import patch
 def make_user(email="user@gpd.com", name="Test User", password="StrongPass1!",
               role="user", plan=None):
     """Factory: create a User and return (user, password)."""
-    u = User.objects.create_user(email=email, name=name, password=password,
-                                  role=role, plan=plan)
+    u = User.objects.create_user(
+        email=email, name=name, password=password, role=role, plan=plan
+    )
     return u, password
 
 
@@ -45,20 +42,25 @@ def auth_client(user, password):
     return c
 
 
+def get_list(data):
+    """Handle both paginated ({results: [...]}) and unpaginated ([...]) responses."""
+    return data["results"] if isinstance(data, dict) and "results" in data else data
+
+
 # ══════════════════════════════════════════════════════════════════════════════
 # AUTH INTEGRATION TESTS
 # ══════════════════════════════════════════════════════════════════════════════
 
 class TestLoginIntegration(TestCase):
-
     def setUp(self):
         self.client = APIClient()
         self.user, self.pwd = make_user()
 
     def test_login_returns_jwt_tokens(self):
         """POST /api/auth/login/ must return access + refresh + user dict."""
-        resp = self.client.post("/api/auth/login/",
-                                {"email": "user@gpd.com", "password": self.pwd})
+        resp = self.client.post(
+            "/api/auth/login/", {"email": "user@gpd.com", "password": self.pwd}
+        )
         self.assertEqual(resp.status_code, status.HTTP_200_OK)
         self.assertIn("access", resp.data)
         self.assertIn("refresh", resp.data)
@@ -66,34 +68,37 @@ class TestLoginIntegration(TestCase):
         self.assertEqual(resp.data["user"]["email"], "user@gpd.com")
 
     def test_login_with_wrong_password_returns_401(self):
-        resp = self.client.post("/api/auth/login/",
-                                {"email": "user@gpd.com", "password": "WRONG"})
+        resp = self.client.post(
+            "/api/auth/login/", {"email": "user@gpd.com", "password": "WRONG"}
+        )
         self.assertEqual(resp.status_code, status.HTTP_401_UNAUTHORIZED)
 
     def test_login_with_nonexistent_email_returns_401(self):
-        resp = self.client.post("/api/auth/login/",
-                                {"email": "nobody@gpd.com", "password": "pass"})
+        resp = self.client.post(
+            "/api/auth/login/", {"email": "nobody@gpd.com", "password": "pass"}
+        )
         self.assertEqual(resp.status_code, status.HTTP_401_UNAUTHORIZED)
 
     def test_inactive_user_cannot_login(self):
-        """Deactivated account must be rejected with a helpful error."""
+        """Deactivated account (is_active=False) must be rejected with 401."""
         self.user.status = "inactive"
         self.user.save()
-        resp = self.client.post("/api/auth/login/",
-                                {"email": "user@gpd.com", "password": self.pwd})
-        self.assertEqual(resp.status_code, status.HTTP_400_BAD_REQUEST)
+        resp = self.client.post(
+            "/api/auth/login/", {"email": "user@gpd.com", "password": self.pwd}
+        )
+        self.assertEqual(resp.status_code, status.HTTP_401_UNAUTHORIZED)
 
     def test_token_refresh_works(self):
         """POST /api/auth/token/refresh/ must issue a new access token."""
         tokens = get_tokens(self.client, "user@gpd.com", self.pwd)
-        resp = self.client.post("/api/auth/token/refresh/",
-                                {"refresh": tokens["refresh"]})
+        resp = self.client.post(
+            "/api/auth/token/refresh/", {"refresh": tokens["refresh"]}
+        )
         self.assertEqual(resp.status_code, status.HTTP_200_OK)
         self.assertIn("access", resp.data)
 
 
 class TestLogoutIntegration(TestCase):
-
     def setUp(self):
         self.client = APIClient()
         self.user, self.pwd = make_user()
@@ -108,14 +113,13 @@ class TestLogoutIntegration(TestCase):
         tokens = get_tokens(self.client, "user@gpd.com", self.pwd)
         self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {tokens['access']}")
         self.client.post("/api/auth/logout/", {"refresh": tokens["refresh"]})
-        # Now try to use the same refresh token
-        resp = self.client.post("/api/auth/token/refresh/",
-                                {"refresh": tokens["refresh"]})
+        resp = self.client.post(
+            "/api/auth/token/refresh/", {"refresh": tokens["refresh"]}
+        )
         self.assertEqual(resp.status_code, status.HTTP_401_UNAUTHORIZED)
 
 
 class TestMeEndpoint(TestCase):
-
     def setUp(self):
         self.user, self.pwd = make_user()
         self.client = auth_client(self.user, self.pwd)
@@ -142,7 +146,6 @@ class TestMeEndpoint(TestCase):
 # ══════════════════════════════════════════════════════════════════════════════
 
 class TestPlansIntegration(TestCase):
-
     def setUp(self):
         self.plan = Plan.objects.create(
             name="Free", price=0, checks_per_month=5, is_active=True
@@ -189,12 +192,12 @@ class TestPlansIntegration(TestCase):
 # ══════════════════════════════════════════════════════════════════════════════
 
 class TestWorkspaceIntegration(TestCase):
-
     def setUp(self):
         self.plan = Plan.objects.create(name="Starter", price=0, checks_per_month=10)
         self.user, self.pwd = make_user(plan=self.plan)
-        self.other_user, _ = make_user(email="other@gpd.com", name="Other",
-                                        plan=self.plan)
+        self.other_user, _ = make_user(
+            email="other@gpd.com", name="Other", plan=self.plan
+        )
         self.client = auth_client(self.user, self.pwd)
 
     def test_create_workspace(self):
@@ -207,7 +210,7 @@ class TestWorkspaceIntegration(TestCase):
         Workspace.objects.create(user=self.other_user, name="Other WS")
         resp = self.client.get("/api/workspaces/")
         self.assertEqual(resp.status_code, status.HTTP_200_OK)
-        names = [w["name"] for w in resp.data]
+        names = [w["name"] for w in get_list(resp.data)]
         self.assertIn("My WS", names)
         self.assertNotIn("Other WS", names)
 
@@ -247,7 +250,6 @@ class TestWorkspaceIntegration(TestCase):
 # ══════════════════════════════════════════════════════════════════════════════
 
 class TestSubmissionHistoryIntegration(TestCase):
-
     def setUp(self):
         self.plan = Plan.objects.create(name="Basic", price=0, checks_per_month=10)
         self.user, self.pwd = make_user(plan=self.plan)
@@ -263,9 +265,7 @@ class TestSubmissionHistoryIntegration(TestCase):
 
         resp = self.client.get("/api/submissions/history/")
         self.assertEqual(resp.status_code, status.HTTP_200_OK)
-        # All returned submissions must belong to self.user
-        for s in resp.data:
-            # The history endpoint must not leak other users' data
+        for s in get_list(resp.data):
             self.assertNotEqual(s.get("user"), other.id)
 
     def test_history_requires_authentication(self):
@@ -277,9 +277,7 @@ class TestSubmissionHistoryIntegration(TestCase):
 class TestSubmitWorkflowIntegration(TestCase):
     """
     Integration test for POST /api/workspaces/{id}/submit/
-    Mocks the Celery task so tests don't need a real broker.
     """
-
     def setUp(self):
         self.plan = Plan.objects.create(name="Pro", price=19, checks_per_month=10)
         self.user, self.pwd = make_user(plan=self.plan)
@@ -311,14 +309,13 @@ class TestSubmitWorkflowIntegration(TestCase):
 # ══════════════════════════════════════════════════════════════════════════════
 
 class TestChangePasswordIntegration(TestCase):
-
     def setUp(self):
         self.user, self.pwd = make_user()
         self.client = auth_client(self.user, self.pwd)
 
     def test_change_password_with_correct_old_password(self):
         resp = self.client.post("/api/auth/change-password/", {
-            "old_password": self.pwd,
+            "current_password": self.pwd,
             "new_password": "NewStrongPass99!",
             "confirm_password": "NewStrongPass99!",
         })
@@ -326,7 +323,7 @@ class TestChangePasswordIntegration(TestCase):
 
     def test_change_password_with_wrong_old_password_fails(self):
         resp = self.client.post("/api/auth/change-password/", {
-            "old_password": "wrongold",
+            "current_password": "wrongold",
             "new_password": "NewStrongPass99!",
             "confirm_password": "NewStrongPass99!",
         })

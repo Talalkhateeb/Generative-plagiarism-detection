@@ -7,93 +7,115 @@ Returns all document results for the latest submission of this workspace.
 Each document has its own score and sorted matched sources.
 """
 import json
-from rest_framework.views import APIView
-from rest_framework.response import Response
-from rest_framework import status
-from rest_framework.permissions import IsAuthenticated
-from django.shortcuts import get_object_or_404
-from django.http import HttpResponse
-
-from .models import DocumentResult
-from .serializers import DocumentResultSerializer, SubmissionResultSerializer
-from apps.workspaces.models import Workspace
-from apps.submissions.models import Submission
-from apps.accounts.permissions import IsActiveUser
-
-from rest_framework.views import APIView
-from rest_framework.response import Response
-from rest_framework import status
-from apps.submissions.models import Submission
-from apps.results.models import DocumentResult, MatchedSource
-from apps.workspaces.models import Source
 import logging
 
+from django.db import transaction
+from django.http import HttpResponse
+from django.shortcuts import get_object_or_404
+from rest_framework import status
+from rest_framework.permissions import IsAuthenticated
+from rest_framework.response import Response
+from rest_framework.views import APIView
+
+from apps.accounts.permissions import IsActiveUser
+from apps.submissions.models import Submission
+from apps.workspaces.models import Document, Workspace
+from .models import DocumentResult, MatchedSource
+from .serializers import DocumentResultSerializer, SubmissionResultSerializer
+
 logger = logging.getLogger(__name__)
+
+
 def save_ai_result(data):
-    """Shared by the HTTP callback Returns (body, http_status)."""
-    submission_id  = data.get('submission_id')
-    document_id    = data.get('document_id')
-    plagiarism_score = data.get('plagiarism_score') or 0.0
-    matched_sources  = data.get('matched_sources', [])
-    error            = data.get('error')
+    """Handles HTTP callbacks from both /analyze (plagiarism) and /detect-ai (ai)."""
+    submission_id = data.get('submission_id')
+    document_id   = data.get('document_id')
+    error         = data.get('error')
+    pipeline      = data.get('pipeline')  # 'plagiarism' or 'ai'
+
+    if not pipeline:
+        if 'plagiarism_score' in data or 'matched_sources' in data:
+            pipeline = 'plagiarism'
+        elif 'ai_result' in data or 'ai_segments' in data:
+            pipeline = 'ai'
+        else:
+            return {'error': 'Missing or unrecognized pipeline'}, 400
 
     try:
-            submission = Submission.objects.get(pk=submission_id)
+        submission = Submission.objects.get(pk=submission_id)
     except Submission.DoesNotExist:
-            return {'error': 'Submission not found'}, 404
+        return {'error': 'Submission not found'}, 404
 
-        # Handle AI failure
     if error:
-            logger.error(f'AI reported error for submission #{submission_id}: {error}')
-            submission.status = 'failed'
-            submission.save(update_fields=['status'])
-            return {'status': 'error recorded'},200
+        logger.error(f'AI [{pipeline}] reported error for submission #{submission_id}: {error}')
+        submission.status = 'failed'
+        submission.save(update_fields=['status'])
+        return {'status': 'error recorded'}, 200
 
-    from apps.workspaces.models import Document
     try:
-            document = Document.objects.get(pk=document_id)
+        document = Document.objects.get(pk=document_id)
     except Document.DoesNotExist:
-            return {'error': 'Document not found'},404
+        return {'error': 'Document not found'}, 404
 
-    sources = list(submission.sources.all())
-
-        # Save DocumentResult
-    doc_result, _ = DocumentResult.objects.update_or_create(
+    with transaction.atomic():
+        doc_result, _ = DocumentResult.objects.select_for_update().get_or_create(
             submission=submission,
             document=document,
-            defaults={
-                'workspace':          submission.workspace,
-                'plagiarism_score':   plagiarism_score,
-                'original_percentage': round(100 - plagiarism_score, 1),
-                'ai_result':         data.get('ai_result'),
-                'ai_segments_json': data.get('ai_segments', []),
-                'segments_json':      data.get('highlighted_paragraphs', []),
-            }
+            defaults={'workspace': submission.workspace},
         )
 
-        # Save matched sources
-    doc_result.matched_sources.all().delete()
-    for ms in sorted(matched_sources, key=lambda x: x['match_percentage'], reverse=True):
-            source = next((s for s in sources if s.name == ms['source_name']), None)
-            if source:
-                MatchedSource.objects.create(
-                    result=doc_result,
-                    source=source,
-                    match_percentage=ms['match_percentage'],
-                )
+        if pipeline == 'plagiarism':
+            plagiarism_score = data.get('plagiarism_score') or 0.0
+            matched_sources  = data.get('matched_sources', [])
 
-        # Check if ALL documents for this submission are done
-    total_docs    = submission.documents.count()
-    finished_docs = submission.document_results.count()
+            doc_result.plagiarism_score    = plagiarism_score
+            doc_result.original_percentage = round(100 - plagiarism_score, 1)
+            doc_result.segments_json       = data.get('highlighted_paragraphs', [])
+            doc_result.plagiarism_done     = True
+            doc_result.save(update_fields=[
+                'plagiarism_score',
+                'original_percentage',
+                'segments_json',
+                'plagiarism_done',
+            ])
 
-    if finished_docs >= total_docs:
+            sources = list(submission.sources.all())
+            doc_result.matched_sources.all().delete()
+            for ms in sorted(matched_sources, key=lambda x: x['match_percentage'], reverse=True):
+                source = next((s for s in sources if s.name == ms['source_name']), None)
+                if source:
+                    MatchedSource.objects.create(
+                        result=doc_result,
+                        source=source,
+                        match_percentage=ms['match_percentage'],
+                    )
+
+        elif pipeline == 'ai':
+            doc_result.ai_result        = data.get('ai_result')
+            doc_result.ai_segments_json = data.get('ai_segments', [])
+            doc_result.ai_done          = True
+            doc_result.save(update_fields=['ai_result', 'ai_segments_json', 'ai_done'])
+
+        else:
+            return {'error': f'Invalid pipeline: {pipeline}'}, 400
+
+        # Mark submission completed only when ALL enabled pipelines finish for ALL documents
+        total_docs = submission.documents.count()
+        qs = submission.document_results.all()
+        if submission.run_plagiarism:
+            qs = qs.filter(plagiarism_done=True)
+        if submission.run_ai:
+            qs = qs.filter(ai_done=True)
+
+        if qs.count() >= total_docs:
             submission.status = 'completed'
             submission.workspace.status = 'analyzed'
             submission.workspace.save(update_fields=['status'])
             submission.save(update_fields=['status'])
             logger.info(f'Submission #{submission_id} completed.')
 
-    return{'status': 'saved'},200
+    return {'status': 'saved', 'pipeline': pipeline}, 200
+
 
 class AIResultCallbackView(APIView):
     authentication_classes = []
@@ -102,84 +124,7 @@ class AIResultCallbackView(APIView):
     def post(self, request):
         body, code = save_ai_result(request.data)
         return Response(body, status=code)
-"""
-class AIResultCallbackView(APIView):
-   '''
-    POST /api/results/callback/
-    Called by FastAPI AI model when analysis is complete.
-    Saves result directly to DB — no polling needed.
-    '''
-    authentication_classes = []  # internal service, no user auth
-    permission_classes = []
-
-    def post(self, request):
-        data = request.data
-
-        submission_id  = data.get('submission_id')
-        document_id    = data.get('document_id')
-        plagiarism_score = data.get('plagiarism_score') or 0.0
-        matched_sources  = data.get('matched_sources', [])
-        error            = data.get('error')
-
-        try:
-            submission = Submission.objects.get(pk=submission_id)
-        except Submission.DoesNotExist:
-            return Response({'error': 'Submission not found'}, status=404)
-
-        # Handle AI failure
-        if error:
-            logger.error(f'AI reported error for submission #{submission_id}: {error}')
-            submission.status = 'failed'
-            submission.save(update_fields=['status'])
-            return Response({'status': 'error recorded'})
-
-        from apps.workspaces.models import Document
-        try:
-            document = Document.objects.get(pk=document_id)
-        except Document.DoesNotExist:
-            return Response({'error': 'Document not found'}, status=404)
-
-        sources = list(submission.sources.all())
-
-        # Save DocumentResult
-        doc_result, _ = DocumentResult.objects.update_or_create(
-            submission=submission,
-            document=document,
-            defaults={
-                'workspace':          submission.workspace,
-                'plagiarism_score':   plagiarism_score,
-                'original_percentage': round(100 - plagiarism_score, 1),
-                'ai_result':         data.get('ai_result'),
-                'ai_segments_json': data.get('ai_segments', []),
-                'segments_json':      data.get('highlighted_paragraphs', []),
-            }
-        )
-
-        # Save matched sources
-        doc_result.matched_sources.all().delete()
-        for ms in sorted(matched_sources, key=lambda x: x['match_percentage'], reverse=True):
-            source = next((s for s in sources if s.name == ms['source_name']), None)
-            if source:
-                MatchedSource.objects.create(
-                    result=doc_result,
-                    source=source,
-                    match_percentage=ms['match_percentage'],
-                )
-
-        # Check if ALL documents for this submission are done
-        total_docs    = submission.documents.count()
-        finished_docs = submission.document_results.count()
-
-        if finished_docs >= total_docs:
-            submission.status = 'completed'
-            submission.workspace.status = 'analyzed'
-            submission.workspace.save(update_fields=['status'])
-            submission.save(update_fields=['status'])
-            logger.info(f'Submission #{submission_id} completed.')
-
-        return Response({'status': 'saved'})
-"""
-
+    
 class ResultListView(APIView):
     """
     GET /api/workspaces/{id}/results/

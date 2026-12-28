@@ -16,3 +16,4 @@ Pillow>=10.0
 
 # Task Queue
 celery>=5.3
+requests>=2.31

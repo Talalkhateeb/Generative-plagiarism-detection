@@ -1,19 +1,9 @@
 # conftest.py — shared fixtures and Django configuration for pytest
-import django
 import os
 import pytest
 
-# ── Point pytest-django at your settings module ───────────────────────────────
 os.environ.setdefault("DJANGO_SETTINGS_MODULE", "GPD_Back.settings")
 
-
-@pytest.fixture(scope="session")
-def django_db_setup():
-    """Use in-memory SQLite for all tests — no external DB needed."""
-    pass
-
-
-# ── Helpers shared across test modules ───────────────────────────────────────
 
 @pytest.fixture
 def api_client():
