@@ -1,0 +1,68 @@
+name: CD
+
+on:
+  # Runs only when triggered manually from GitHub → Actions → CD → Run workflow
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: "Target environment"
+        type: choice
+        options: [staging, production]
+        default: staging
+
+concurrency:
+  group: cd-${{ inputs.environment }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    name: Deploy → ${{ inputs.environment }}
+    runs-on: ubuntu-latest
+    environment:
+      name: ${{ inputs.environment }}
+      url: ${{ vars.APP_URL }}
+    steps:
+      - name: Pull, build & restart on server
+        uses: appleboy/ssh-action@v1
+        with:
+          host: ${{ secrets.DEPLOY_HOST }}
+          username: ${{ secrets.DEPLOY_USER }}
+          key: ${{ secrets.DEPLOY_SSH_KEY }}
+          script: |
+            set -e
+            cd ${{ vars.DEPLOY_PATH }}
+            git fetch origin main
+            git checkout main
+            git pull origin main
+
+            # Backend (Django)
+            cd GPD_back
+            source venv/bin/activate
+            pip install -r requirements.txt
+            python manage.py migrate --noinput
+            python manage.py collectstatic --noinput || true
+            deactivate
+            cd ..
+
+            # Frontend (React + Vite)
+            cd GPD_front
+            npm ci
+            npm run build
+            cd ..
+
+            # Restart your server services (edit names to match your server)
+            sudo systemctl restart gpdetect-backend
+            sudo systemctl restart gpdetect-celery
+            sudo systemctl reload nginx
+
+      - name: Smoke test
+        run: |
+          for i in $(seq 1 15); do
+            curl -sf "${{ vars.APP_URL }}/api/plans/" && exit 0
+            sleep 5
+          done
+          echo "Smoke test failed"
+          exit 1
