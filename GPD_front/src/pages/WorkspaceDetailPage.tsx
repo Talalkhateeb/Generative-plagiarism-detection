@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react'
+import React, { useState, useEffect, useRef } from 'react'
 import { useParams, useNavigate, useLocation } from 'react-router-dom'
 import {
   ChevronLeft, Send, AlertTriangle, CheckCircle,
@@ -164,6 +164,9 @@ export default function WorkspaceDetailPage() {
   const [results,     setResults]     = useState<DocumentResult[] | null>(null)
   const [warning,     setWarning]     = useState('')
   const [downloading, setDownloading] = useState(false)
+  const [isPolling,   setIsPolling]   = useState(false)
+  const pollTimerRef = useRef<number | null>(null)
+  const mountedRef   = useRef(true)
   const [wsName,      setWsName]      = useState(location.state?.workspace?.name ?? '')
   const [wsStatus,    setWsStatus]    = useState(location.state?.workspace?.status ?? 'draft')
   const [loading,     setLoading]     = useState(true)
@@ -171,6 +174,14 @@ export default function WorkspaceDetailPage() {
   const [runAi,       setRunAi]       = useState(false)
   const [aiThreshold, setAiThreshold] = useState(50)
   const [plagThreshold, setPlagThreshold] = useState(0)
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      if (pollTimerRef.current !== null) window.clearTimeout(pollTimerRef.current)
+    }
+  }, [])
 
   const wsId = Number(id)
 
@@ -277,16 +288,52 @@ export default function WorkspaceDetailPage() {
 
   // Polling function for result retrieval
   const pollForResults = async () => {
+    if (pollTimerRef.current !== null) {
+      window.clearTimeout(pollTimerRef.current)
+      pollTimerRef.current = null
+    }
     let attempts = 0
     const maxAttempts = 120
     const pollInterval = 2000
 
+    const scheduleNext = () => {
+      if (!mountedRef.current) return
+      if (++attempts < maxAttempts) {
+        pollTimerRef.current = window.setTimeout(poll, pollInterval)
+      } else {
+        setIsPolling(false)
+        setWarning('Analysis is taking longer than expected. Check back later.')
+      }
+    }
+
     const poll = async () => {
+      if (!mountedRef.current) return
       try {
-        /*const res = await workspacesAPI.results(wsId)
-        if (res.status === 200 && res.data?.document_results) {
+        const res = await workspacesAPI.results(wsId)
+        if (!mountedRef.current) return
+        if (res.status === 202 || res.data?.status === 'pending' || res.data?.status === 'processing') {
+          scheduleNext()
+          return
+        }
+        if (res.data?.status === 'failed') {
+          setIsPolling(false)
+          setWarning('Analysis failed. Please try again.')
+          return
+        }
+        if (Array.isArray(res.data?.document_results) && res.data.document_results.length > 0) {
+          setIsPolling(false)
           setResults(res.data.document_results)
-          setSubmissions(p => [res.data, ...p])
+          setSubmissions(p => [
+            {
+              id: res.data.submission_id,
+              date: new Date().toISOString(),
+              status: res.data.status ?? 'completed',
+              sources,
+              documents,
+              document_results: res.data.document_results,
+            },
+            ...p,
+          ])
           setWsStatus('analyzed')
           setWorkspaces(prev => prev.map(w =>
             w.id === wsId
@@ -294,29 +341,21 @@ export default function WorkspaceDetailPage() {
               : w
           ))
           return
-        }*/
-         const res = await workspacesAPI.results(wsId)
-         if (res.status === 202) {
-          if (++attempts < maxAttempts) { setTimeout(poll, pollInterval); return }
-             setWarning('Analysis is taking longer than expected.'); return
-          }
-          if (res.data?.document_results) { /* existing success handling */ }
-      } catch (err: any) {
-        if (err.response?.status === 202) {
-          attempts++
-          if (attempts < maxAttempts) {
-            setTimeout(poll, pollInterval)
-            return
-          } else {
-            setWarning('Analysis is taking longer than expected. Check back later.')
-            return
-          }
         }
-        setWarning('Failed to retrieve results. Please try again.')
+        scheduleNext()
+      } catch (err: any) {
+        if (!mountedRef.current) return
+        if (err.response?.status === 202) {
+          scheduleNext()
+          return
+        }
+        setIsPolling(false)
+        setWarning(err.response?.data?.error || 'Failed to retrieve results. Please try again.')
       }
     }
 
     setWarning('')
+    setIsPolling(true)
     poll()
   }
 
