@@ -1,4 +1,4 @@
-# GPD Storage Microservice
+# GPDetect Storage Microservice
 
 This service now lives at the repository root, separate from `GPD_back/`.
 

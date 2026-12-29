@@ -51,12 +51,12 @@ class SendOTPSerializer(serializers.Serializer):
         OTPVerification.objects.create(email=email, code=code)
 
         send_mail(
-            subject='Your GPD Verification Code',
+            subject='Your GPDetect Verification Code',
             message=(
                 f'Hi {self.validated_data["name"]},\n\n'
                 f'Your verification code is: {code}\n\n'
                 f'This code expires in 10 minutes.\n\n'
-                f'If you did not sign up for GPD, please ignore this email.'
+                f'If you did not sign up for GPDetect, please ignore this email.'
             ),
             from_email=settings.DEFAULT_FROM_EMAIL,
             recipient_list=[email],
@@ -138,12 +138,12 @@ class ResendOTPSerializer(serializers.Serializer):
         OTPVerification.objects.create(email=email, code=code)
 
         send_mail(
-            subject='Your GPD Verification Code',
+            subject='Your GPDetect Verification Code',
             message=(
                 f'Hi {self.validated_data["name"]},\n\n'
                 f'Your new verification code is: {code}\n\n'
                 f'This code expires in 10 minutes.\n\n'
-                f'If you did not sign up for GPD, please ignore this email.'
+                f'If you did not sign up for GPDetect, please ignore this email.'
             ),
             from_email=settings.DEFAULT_FROM_EMAIL,
             recipient_list=[email],
@@ -220,7 +220,7 @@ class ForgotPasswordSerializer(serializers.Serializer):
         code = generate_otp()
         OTPVerification.objects.create(email=email, code=code)
         send_mail(
-            subject='GPD Password Reset Code',
+            subject='GPDetect Password Reset Code',
             message=f'Hi {user.name},\n\nYour password reset code is: {code}\n\n'
                     f'It expires in 10 minutes. If you did not request this, ignore this email.',
             from_email=settings.DEFAULT_FROM_EMAIL,

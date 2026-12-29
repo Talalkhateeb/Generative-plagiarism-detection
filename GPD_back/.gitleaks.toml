@@ -1,7 +1,7 @@
-# .gitleaks.toml — GitLeaks configuration for GPD.AI
+# .gitleaks.toml — GitLeaks configuration for GPDetect
 # Docs: https://github.com/gitleaks/gitleaks
 
-title = "GPD.AI GitLeaks Config"
+title = "GPDetect GitLeaks Config"
 
 [extend]
 # Use the default GitLeaks ruleset as a base

@@ -109,5 +109,5 @@ export async function downloadPDFReport(result: AnalysisResult, workspace: Works
     doc.text(`Page ${i} of ${pages}`, W - margin, 292, { align: 'right' })
   }
 
-  doc.save(`GPD-report-${workspace.name.replace(/\s+/g, '-')}.pdf`)
+  doc.save(`GPDetect-report-${workspace.name.replace(/\s+/g, '-')}.pdf`)
 }

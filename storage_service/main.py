@@ -1,8 +1,8 @@
 """
-GPD Storage Microservice — FastAPI + MinIO
+GPDetect Storage Microservice — FastAPI + MinIO
 ==========================================
 Runs independently on port 8002.
-Both Django (GPD Management Service) and the AI Model talk to this service.
+Both Django (GPDetect Management Service) and the AI Model talk to this service.
 
 Endpoints:
   POST   /upload/source              → upload source file, return source_key
@@ -30,7 +30,7 @@ from dotenv import load_dotenv
 from pathlib import Path
 from pathlib import Path
 load_dotenv(Path(__file__).parent / ".env")
-app = FastAPI(title="GPD Storage Service", version="1.0.0")
+app = FastAPI(title="GPDetect Storage Service", version="1.0.0")
 
 # ── MinIO client ──────────────────────────────────────────────────────────────
 MINIO_ENDPOINT   = os.getenv("MINIO_ENDPOINT",   "minio.gpdetect.com")
