@@ -124,6 +124,7 @@ export const adminAPI = {
   getAccount:    (id: number) => api.get(`/admin/accounts/${id}/`),
   updateStatus:  (id: number, status: 'active' | 'inactive') =>
     api.patch(`/admin/accounts/${id}/`, { status }),
+  stats:         () => api.get('/admin/stats/'),
 }
 
 export default api

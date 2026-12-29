@@ -3,6 +3,8 @@ UC-9: Admin — Accounts Management
 Admin can ONLY change status (active/inactive) as per requirements.
 """
 from rest_framework import generics, filters
+from rest_framework.views import APIView
+from rest_framework.response import Response
 from .models import User, Admin, Account, OTPVerification
 from .serializers import AdminAccountSerializer
 from .permissions import IsAdminRole
@@ -39,3 +41,14 @@ class AdminAccountDetailView(generics.RetrieveUpdateAPIView):
     def perform_update(self, serializer):
         # Only allow status field to be changed (enforced by serializer read_only_fields)
         serializer.save()
+
+
+class AdminStatsView(APIView):
+    """GET /api/admin/stats/ — lightweight platform counts for admin dashboard."""
+    permission_classes = [IsAdminRole]
+
+    def get(self, request):
+        from apps.submissions.models import Submission
+        return Response({
+            'total_checks': Submission.objects.count(),
+        })

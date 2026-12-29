@@ -16,7 +16,7 @@ export default function DashboardPage() {
   // ── Admin stats ────────────────────────────────────────────
   const [recentAccounts, setRecentAccounts] = useState<any[]>([])
   const [recentPlans,    setRecentPlans]    = useState<any[]>([])
-  const [statsData,      setStatsData]      = useState({ users: 0, active: 0, plans: 0 })
+  const [statsData,      setStatsData]      = useState<{ users: number; active: number; plans: number; checks: number | null }>({ users: 0, active: 0, plans: 0, checks: null })
 
   // ── User stats ─────────────────────────────────────────────
   const [checksUsed,  setChecksUsed]  = useState(0)
@@ -38,8 +38,12 @@ export default function DashboardPage() {
   useEffect(() => {
     if (isAdmin) {
       // Admin: جيب accounts و plans من API
-      Promise.all([adminAPI.listAccounts(), plansAPI.list()])
-        .then(([accRes, plRes]) => {
+      Promise.all([
+        adminAPI.listAccounts(),
+        plansAPI.list(),
+        adminAPI.stats().catch(() => null),
+      ])
+        .then(([accRes, plRes, stRes]) => {
           const accounts = accRes.data.results ?? accRes.data
           const plans    = plRes.data.results   ?? plRes.data
           setRecentAccounts(accounts.slice(0, 4))
@@ -48,6 +52,7 @@ export default function DashboardPage() {
             users:  accounts.length,
             active: accounts.filter((a: any) => a.status === 'active').length,
             plans:  plans.length,
+            checks: stRes?.data?.total_checks ?? null,
           })
         })
         .catch(() => {}) // سيرفر مو شغّال — تبقى أصفار
@@ -87,7 +92,7 @@ export default function DashboardPage() {
           { label: 'Total Users',  value: statsData.users,  icon: Users,    color: 'text-primary bg-primary/10' },
           { label: 'Active Users', value: statsData.active, icon: Activity, color: 'text-emerald-400 bg-emerald-400/10' },
           { label: 'Active Plans', value: statsData.plans,  icon: Shield,   color: 'text-violet-400 bg-violet-400/10' },
-          { label: 'Total Checks', value: '—',              icon: FileText, color: 'text-amber-400 bg-amber-400/10' },
+          { label: 'Total Checks', value: statsData.checks ?? '—', icon: FileText, color: 'text-amber-400 bg-amber-400/10' },
         ].map(s => (
           <Card key={s.label} className="p-4">
             <div className={`w-9 h-9 rounded-lg flex items-center justify-center mb-3 ${s.color}`}><s.icon size={18}/></div>

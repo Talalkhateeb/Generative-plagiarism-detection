@@ -12,10 +12,13 @@ export default function PlansPage() {
   const [errors,   setErrors]   = useState<Record<string,string>>({})
   const [saved,    setSaved]    = useState(false)
   const [loading,  setLoading]  = useState(false)
+  const [pageError, setPageError] = useState('')
 
   // جيب الخطط من API عند فتح الصفحة
   useEffect(() => {
-    plansAPI.list().then(res => setPlans(res.data.results ?? res.data)).catch(() => {})
+    plansAPI.list()
+      .then(res => setPlans(res.data.results ?? res.data))
+      .catch((err: any) => setPageError(err.response?.data?.detail || 'Failed to load plans.'))
   }, [])
 
   const empty: Partial<Plan> = {
@@ -66,12 +69,13 @@ export default function PlansPage() {
 
   const confirmDelete = async () => {
     if (deleteId === null) return
+    setPageError('')
     try {
       // DELETE /api/plans/{id}/
       await plansAPI.delete(deleteId)
       setPlans(p => p.filter(pl => pl.id !== deleteId))
-    } catch {
-      // إذا فشل — ما يحذف محلياً
+    } catch (err: any) {
+      setPageError(err.response?.data?.detail || 'Failed to delete plan.')
     }
     setDeleteId(null)
   }
@@ -90,6 +94,8 @@ export default function PlansPage() {
           </Button>
         </div>
       </div>
+
+      {pageError && <Alert variant="error">{pageError}</Alert>}
 
       <div className="grid md:grid-cols-3 gap-4">
         {plans.map(p => (

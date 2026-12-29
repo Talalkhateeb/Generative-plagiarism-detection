@@ -9,9 +9,17 @@ import type { DocumentResult } from '@/types'
 function SubmissionRow({ h, onOpen }: { h: any; onOpen: () => void }) {
   const [expanded, setExpanded] = useState(false)
   const docResults: DocumentResult[] = h.document_results ?? []
-  const worstScore = docResults.length
-    ? Math.max(...docResults.map((r: DocumentResult) => r.plagiarism_score))
+  const plagResults = docResults.filter((r: DocumentResult) => r.plagiarism_checked !== false)
+  const worstScore = plagResults.length
+    ? Math.max(...plagResults.map((r: DocumentResult) => r.plagiarism_score))
     : null
+  const getAiScore = (r: DocumentResult) => {
+    const segs = r.ai_segments ?? []
+    const w = segs.reduce((a, s) => a + (s.words || 1), 0)
+    return w ? Math.round(segs.reduce((a, s) => a + s.ai_probability * (s.words || 1), 0) / w) : 0
+  }
+  const hasAi = (r: DocumentResult) =>
+    (r.ai_segments ?? []).length > 0 || (r.ai_result !== null && r.ai_result !== undefined)
   const date = h.date ?? h.created_at?.split('T')[0] ?? '—'
 
   const scoreColor = (s: number) =>
@@ -71,12 +79,24 @@ function SubmissionRow({ h, onOpen }: { h: any; onOpen: () => void }) {
                   <FileText size={14} className="text-muted-foreground"/>
                   <span className="text-sm font-medium">{r.document_name}</span>
                 </div>
-                <Badge variant={
-                  r.plagiarism_score >= 30 ? 'danger' :
-                  r.plagiarism_score >= 15 ? 'warning' : 'success'
-                }>
-                  {r.plagiarism_score}% plagiarism
-                </Badge>
+                <div className="flex items-center gap-2">
+                  {r.plagiarism_checked !== false && (
+                    <Badge variant={
+                      r.plagiarism_score >= 30 ? 'danger' :
+                      r.plagiarism_score >= 15 ? 'warning' : 'success'
+                    }>
+                      {r.plagiarism_score}% plagiarism
+                    </Badge>
+                  )}
+                  {hasAi(r) && (
+                    <Badge variant={
+                      getAiScore(r) >= 60 ? 'danger' :
+                      getAiScore(r) >= 30 ? 'warning' : 'success'
+                    }>
+                      {getAiScore(r)}% AI
+                    </Badge>
+                  )}
+                </div>
               </div>
 
               {/* Matched sources */}
@@ -116,6 +136,23 @@ function SubmissionRow({ h, onOpen }: { h: any; onOpen: () => void }) {
                         {seg.match_percentage && (
                           <span className="text-xs font-mono text-amber-500">{seg.match_percentage}%</span>
                         )}
+                      </div>
+                      <p className="text-xs leading-5 text-foreground/80">{seg.text}</p>
+                    </div>
+                  ))}
+                </div>
+              )}
+              {/* AI-detected paragraphs */}
+              {hasAi(r) && (r.ai_segments ?? []).filter((s) => s.is_ai || s.ai_probability >= 50).length > 0 && (
+                <div className="mt-3 space-y-2">
+                  <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wide">
+                    Flagged AI Paragraphs
+                  </p>
+                  {(r.ai_segments ?? []).filter((s) => s.is_ai || s.ai_probability >= 50).map((seg, i) => (
+                    <div key={i} className="rounded-lg border-l-4 border-emerald-400 bg-emerald-400/10 p-2.5">
+                      <div className="flex justify-between mb-1">
+                        <span className="text-xs font-semibold text-emerald-500">AI Detection</span>
+                        <span className="text-xs font-mono text-emerald-500">{seg.ai_probability}% AI</span>
                       </div>
                       <p className="text-xs leading-5 text-foreground/80">{seg.text}</p>
                     </div>

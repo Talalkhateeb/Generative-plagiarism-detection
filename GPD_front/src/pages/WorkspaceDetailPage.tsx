@@ -585,8 +585,7 @@ export default function WorkspaceDetailPage() {
       )}
 
       {/* Analyzing (Polling) */}
-{/*
-      {step < 0 && warning === '' && !results && submissions.length > 0 && (
+      {isPolling && step < 0 && !results && (
         <Card className="p-10">
           <div className="flex flex-col items-center gap-5 text-center">
             <div className="w-14 h-14 rounded-full border-4 border-primary/20 border-t-primary animate-spin" />
@@ -597,10 +596,9 @@ export default function WorkspaceDetailPage() {
           </div>
         </Card>
       )}
-      */}
 
       {/* File upload + submit */}
-      {!results && step < 0 && (
+      {!results && step < 0 && !isPolling && (
         <>
           {warning && <Alert variant="warning">{warning}</Alert>}
           <div className="grid lg:grid-cols-2 gap-5">
