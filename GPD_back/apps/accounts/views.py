@@ -17,16 +17,12 @@ from rest_framework import serializers as drf_serializers
 from .models import User as Account, Admin, OTPVerification
 from .serializers import (
     SendOTPSerializer, VerifyOTPAndRegisterSerializer,
+    ResendOTPSerializer,
     UserProfileSerializer, UpdateProfileSerializer,
     ChangePasswordSerializer, AdminAccountSerializer,
+    ForgotPasswordSerializer, ResetPasswordSerializer,
 )
 from .permissions import IsAdminRole, IsActiveUser
-from .serializers import (
-    SendOTPSerializer, VerifyOTPAndRegisterSerializer,
-    ResendOTPSerializer,   # ← add this
-    UserProfileSerializer, UpdateProfileSerializer,
-    ChangePasswordSerializer, AdminAccountSerializer,
-)
 
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
@@ -225,8 +221,6 @@ class DeleteAccountView(APIView):
             )
         request.user.delete()
         return Response({'message': 'Account deleted successfully.'}, status=status.HTTP_204_NO_CONTENT)
-from .serializers import ForgotPasswordSerializer, ResetPasswordSerializer
-
 class ForgotPasswordView(APIView):
     permission_classes = [AllowAny]
     throttle_scope = 'otp'

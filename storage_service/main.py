@@ -17,6 +17,7 @@ Run:
   uvicorn main:app --host 0.0.0.0 --port 8002 --reload
 """
 
+from contextlib import asynccontextmanager
 from fastapi import FastAPI, UploadFile, File, HTTPException
 from fastapi.responses import JSONResponse
 from minio import Minio
@@ -28,9 +29,7 @@ import uuid, os, json, io
 import redis
 from dotenv import load_dotenv
 from pathlib import Path
-from pathlib import Path
 load_dotenv(Path(__file__).parent / ".env")
-app = FastAPI(title="GPDetect Storage Service", version="1.0.0")
 
 # ── MinIO client ──────────────────────────────────────────────────────────────
 MINIO_ENDPOINT   = os.getenv("MINIO_ENDPOINT",   "minio.gpdetect.com")
@@ -46,26 +45,18 @@ client = Minio(
    secure=False,
 )
 
-# In-memory result store (replace with Redis or DB in production)
-
 r = redis.Redis(host=os.getenv("REDIS_HOST", "localhost"), port=6379, db=0)
-'''
-# In store_result():
-r.setex(result_id, 3600 * 24, json.dumps(result.dict()))  # TTL = 24h
-
-# In get_result():
-cached = r.get(result_id)
-if cached: 
-    return json.loads(cached)
-'''
 # ── Startup: ensure bucket exists ─────────────────────────────────────────────
-@app.on_event("startup")
-def startup():
+@asynccontextmanager
+async def lifespan(app: FastAPI):
     if not client.bucket_exists(MINIO_BUCKET):
         client.make_bucket(MINIO_BUCKET)
         print(f"Created bucket: {MINIO_BUCKET}")
     else:
         print(f"Bucket ready: {MINIO_BUCKET}")
+    yield
+
+app = FastAPI(title="GPDetect Storage Service", version="1.0.0", lifespan=lifespan)
 
 
 # ── Health check ──────────────────────────────────────────────────────────────
@@ -177,10 +168,11 @@ def store_result(result: AnalysisResult):
     result_key = f"results/{result.submission_id}/{result.document_id}.json"
 
     # Save to Redis with 24h TTL
-    r.setex(result_id, 3600 * 24, json.dumps(result.dict()))
+    payload = result.model_dump()
+    r.setex(result_id, 3600 * 24, json.dumps(payload))
 
     # Also persist to MinIO
-    data = json.dumps(result.dict()).encode()
+    data = json.dumps(payload).encode()
     client.put_object(MINIO_BUCKET, result_key, io.BytesIO(data), length=len(data), content_type="application/json")
     return {"result_id": result_id, "result_key": result_key}
 

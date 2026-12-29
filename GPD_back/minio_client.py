@@ -4,8 +4,11 @@ Storage Service Client
 Django calls this to upload/download/delete files via the Storage Microservice.
 All file operations go through storage service at STORAGE_SERVICE_URL.
 """
-import requests
+import logging
 import os
+import requests
+
+logger = logging.getLogger(__name__)
 
 STORAGE_SERVICE_URL = os.getenv("STORAGE_SERVICE_URL", "http://127.0.0.1:8002")
 
@@ -43,8 +46,6 @@ def get_file_url(file_key: str, expires_minutes: int = 60) -> str:
     )
     response.raise_for_status()
     return response.json()["url"]
-import logging
-logger = logging.getLogger(__name__)
 
 def delete_file(file_key: str):
     """Delete a file from storage."""
