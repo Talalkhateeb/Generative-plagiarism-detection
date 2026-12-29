@@ -6,7 +6,7 @@ class PlanSerializer(serializers.ModelSerializer):
     class Meta:
         model  = Plan
         fields = [
-            'id', 'name', 'price', 'checks_per_month',
+            'id', 'name', 'price', 'checks_per_month', 'ai_checks_per_month',
             'max_sources', 'max_documents', 'allowed_formats', 'is_active',
         ]
 

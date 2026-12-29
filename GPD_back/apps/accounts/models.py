@@ -120,7 +120,7 @@ class User(AbstractBaseUser, PermissionsMixin):
         super().save(*args, **kwargs)
 
     def choose_plan(self, plan_id):
-        from plans.models import Plan
+        from apps.plans.models import Plan
         self.plan = Plan.objects.get(pk=plan_id)
         self.save(update_fields=['plan'])
 
