@@ -82,7 +82,13 @@ def save_ai_result(data):
             sources = list(submission.sources.all())
             doc_result.matched_sources.all().delete()
             for ms in sorted(matched_sources, key=lambda x: x['match_percentage'], reverse=True):
-                source = next((s for s in sources if s.name == ms['source_name']), None)
+                source_id = ms.get('source_id')
+                if source_id is not None:
+                    source = next((s for s in sources if str(s.id) == str(source_id)), None)
+                else:
+                    source = None
+                if source is None and ms.get('source_name'):
+                    source = next((s for s in sources if s.name == ms['source_name']), None)
                 if source:
                     MatchedSource.objects.create(
                         result=doc_result,

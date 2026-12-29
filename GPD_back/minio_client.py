@@ -16,6 +16,7 @@ def upload_source(workspace_id: int, file) -> dict:
         f"{STORAGE_SERVICE_URL}/upload/source",
         params={"workspace_id": workspace_id},
         files={"file": (file.name, file, "application/octet-stream")},
+        timeout=30,
     )
     response.raise_for_status()
     return response.json()
@@ -27,6 +28,7 @@ def upload_document(workspace_id: int, file) -> dict:
         f"{STORAGE_SERVICE_URL}/upload/document",
         params={"workspace_id": workspace_id},
         files={"file": (file.name, file, "application/octet-stream")},
+        timeout=30,
     )
     response.raise_for_status()
     return response.json()
@@ -37,6 +39,7 @@ def get_file_url(file_key: str, expires_minutes: int = 60) -> str:
     response = requests.get(
         f"{STORAGE_SERVICE_URL}/file/{file_key}",
         params={"expires_minutes": expires_minutes},
+        timeout=15,
     )
     response.raise_for_status()
     return response.json()["url"]
@@ -54,7 +57,8 @@ def delete_file(file_key: str):
 def get_result(submission_id: int, document_id: int) -> dict:
     """Fetch analysis result stored by AI model."""
     response = requests.get(
-        f"{STORAGE_SERVICE_URL}/result/{submission_id}/{document_id}"
+        f"{STORAGE_SERVICE_URL}/result/{submission_id}/{document_id}",
+        timeout=15,
     )
     response.raise_for_status()
     return response.json()
