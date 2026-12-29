@@ -1,108 +1,249 @@
+"""Span-based hybrid retrieval with bm25s (Lucene), RRF (K=1), and CombSUM."""
+
 from collections import defaultdict
+import hashlib
+
+import bm25s
+
+from pipeline.chunker import split_sentences
+from pipeline.cleaner import clean_text
 from pipeline.encoder import encode_chunks
 from qdrant_store import search
-from rank_bm25 import BM25Okapi
-from pipeline.cleaner import clean_text
 
 AGGREGATION_METHODS = ("max",)
-ALPHA = 0.57  # weight for dense scores; (1 - ALPHA) for BM25
+RRF_K = 1                          # Smoothing constant selected by Team JLP
+TOP_K_PER_SPAN = 1000              # Candidate depth per sentence span
+SENTENCE_MATCH_THRESHOLD = 0.72    # Cosine similarity threshold for 8c / highlights
+
+# Cached BM25s indexes keyed by workspace_id -> (signature, doc_ids, bm25_index)
+_bm25_cache: dict[str, tuple[str, list[str], bm25s.BM25]] = {}
 
 
 def aggregate_chunk_scores(
     chunk_results: list[tuple[str, float]],
-    method="max"
+    method: str = "max",
 ) -> dict[str, float]:
-    """
-    Collapses chunk-level (doc_id, score) pairs into one score per document.
-    """
+    """Collapses chunk-level (doc_id, score) pairs into one score per document."""
     if method not in AGGREGATION_METHODS:
-        raise ValueError(f"Unknown aggregation method '{method}'. Choose from: {AGGREGATION_METHODS}")
-
-    scores = defaultdict(list)
+        raise ValueError(
+            f"Unknown aggregation method '{method}'. Choose from: {AGGREGATION_METHODS}"
+        )
+    scores: dict[str, list[float]] = defaultdict(list)
     for doc_id, score in chunk_results:
         scores[doc_id].append(score)
-
-    if method == "max":
-        return {doc_id: max(s) for doc_id, s in scores.items()}
+    return {doc_id: max(s) for doc_id, s in scores.items()}
 
 
+def _compute_corpus_signature(doc_ids: list[str], texts: list[str]) -> str:
+    hasher = hashlib.sha256()
+    for doc_id, text in zip(doc_ids, texts):
+        hasher.update(doc_id.encode("utf-8"))
+        hasher.update(b"\0")
+        hasher.update(str(len(text)).encode("utf-8"))
+        hasher.update(b"\0")
+        hasher.update(text[:256].encode("utf-8", errors="ignore"))
+        hasher.update(b"\1")
+    return hasher.hexdigest()
 
-def min_max_normalize(doc_scores: dict) -> dict:
-    if not doc_scores:
-        return doc_scores
-    lo, hi = min(doc_scores.values()), max(doc_scores.values())
-    if hi == lo:
-        return {k: 1.0 for k in doc_scores}
-    return {k: (v - lo) / (hi - lo) for k, v in doc_scores.items()}
 
-
-def run_bm25(source_texts: dict[str, str], query_text: str) -> dict[str, float]:
+def build_or_get_bm25_index(
+    workspace_id: str,
+    clean_sources: dict[str, str],
+) -> tuple[list[str], bm25s.BM25]:
     """
-    Builds a BM25 index from source_texts and scores the query.
-    Returns dict: doc_id -> raw BM25 score.
+    Builds a Lucene-style bm25s index over full cleaned source documents once
+    per workspace/corpus snapshot and caches it for reuse across all spans
+    and subsequent requests.
     """
-    doc_ids = list(source_texts.keys())
-    tokenized_corpus = [text.lower().split() for text in source_texts.values()]
-    tokenized_query = query_text.lower().split()
+    doc_ids = sorted(clean_sources.keys())
+    corpus = [clean_sources[doc_id] for doc_id in doc_ids]
+    signature = _compute_corpus_signature(doc_ids, corpus)
 
-    bm25 = BM25Okapi(tokenized_corpus)
-    scores = bm25.get_scores(tokenized_query)
+    cached = _bm25_cache.get(workspace_id)
+    if cached is not None and cached[0] == signature:
+        return cached[1], cached[2]
 
-    return {doc_id: float(score) for doc_id, score in zip(doc_ids, scores)}
+    corpus_tokens = bm25s.tokenize(corpus, stopwords="en", show_progress=False)
+    index = bm25s.BM25(method="lucene")
+    index.index(corpus_tokens, show_progress=False)
+
+    _bm25_cache[workspace_id] = (signature, doc_ids, index)
+    return doc_ids, index
 
 
-def fuse(
-    dense_scores: dict[str, float],
-    bm25_scores: dict[str, float],
-    alpha: float = ALPHA,
+def clear_bm25_cache(workspace_id: str | None = None) -> None:
+    """Clears cached bm25s index for a workspace (or all workspaces)."""
+    if workspace_id is None:
+        _bm25_cache.clear()
+    else:
+        _bm25_cache.pop(workspace_id, None)
+
+
+def _search_bm25(
+    index: bm25s.BM25,
+    doc_ids: list[str],
+    query_sentence: str,
+    top_k: int,
+) -> list[tuple[str, float]]:
+    """Returns (doc_id, score) pairs sorted descending (positive scores only)."""
+    if not doc_ids or not query_sentence.strip():
+        return []
+
+    query_tokens = bm25s.tokenize(
+        query_sentence, stopwords="en", show_progress=False
+    )
+    # If every token in a very short sentence was removed as a stopword, skip BM25
+    if len(query_tokens.ids) == 0 or len(query_tokens.ids[0]) == 0:
+        return []
+
+    k = min(top_k, len(doc_ids))
+    results, scores = index.retrieve(query_tokens, k=k, show_progress=False)
+
+    ranked: list[tuple[str, float]] = []
+    for doc_idx, score in zip(results[0], scores[0]):
+        score_f = float(score)
+        if score_f > 0.0:
+            ranked.append((doc_ids[int(doc_idx)], score_f))
+    return ranked
+
+
+def rrf_fuse_rankings(
+    sparse_ranked: list[tuple[str, float]],
+    dense_ranked: list[tuple[str, float]],
+    rrf_k: int = RRF_K,
 ) -> dict[str, float]:
     """
-    Weighted sum fusion:
-        final_score = alpha * dense_norm + (1 - alpha) * bm25_norm
+    Reciprocal Rank Fusion (Team JLP §4.3.2):
+        R_fused(d | z) = 1 / (K + rank_sparse(d | z)) + 1 / (K + rank_dense(d | z))
+    Uses 1-based rank positions; documents missing from a list contribute 0.
     """
-    dense_norm = min_max_normalize(dense_scores)
-    bm25_norm  = min_max_normalize(bm25_scores)
-    all_docs   = set(dense_norm.keys()) | set(bm25_norm.keys())
+    fused: dict[str, float] = defaultdict(float)
+
+    for rank, (doc_id, _score) in enumerate(sparse_ranked, start=1):
+        fused[doc_id] += 1.0 / (rrf_k + rank)
+
+    for rank, (doc_id, _score) in enumerate(dense_ranked, start=1):
+        fused[doc_id] += 1.0 / (rrf_k + rank)
+
+    return dict(fused)
+
+
+def retrieve_with_spans(
+    workspace_id: str,
+    query_text: str,
+    source_texts: dict[str, str] | None = None,
+    top_k: int | None = None,
+    top_k_per_span: int = TOP_K_PER_SPAN,
+    rrf_k: int = RRF_K,
+    sentence_match_threshold: float = SENTENCE_MATCH_THRESHOLD,
+) -> dict:
+    """
+    Full Team JLP span-based hybrid retrieval pipeline (span size = 1):
+    1. Clean query document and split into individual sentences.
+    2. Batch-encode all sentences once with gte-base-en-v1.5.
+    3. Build/reuse bm25s (Lucene) index over full cleaned source documents.
+    4. For each sentence span:
+       - Dense search over Qdrant chunks + max-pool to doc level.
+       - BM25 search over full source documents.
+       - Fuse sparse & dense rankings with RRF (K = 1).
+       - Record best dense match for 8c percentages & highlighted_paragraphs.
+    5. Aggregate span-level RRF scores with CombSUM (raw scores).
+
+    Returns dict with:
+        - "results": list[(doc_id, combsum_score)] sorted descending
+        - "total_sentences": int
+        - "matched_counts": dict[doc_id, int]
+        - "highlighted_sentences": list[{"text", "doc_id", "match_percentage"}]
+    """
+    cleaned_query = clean_text(query_text)
+    sentences = split_sentences(cleaned_query)
+
+    if not sentences:
+        return {
+            "results": [],
+            "total_sentences": 0,
+            "matched_counts": {},
+            "highlighted_sentences": [],
+        }
+
+    # Batch-encode every sentence span in one call
+    encoded_spans = encode_chunks(
+        [(f"span_{i}", sent) for i, sent in enumerate(sentences)]
+    )
+
+    bm25_doc_ids: list[str] = []
+    bm25_index: bm25s.BM25 | None = None
+    if source_texts:
+        clean_sources = {k: clean_text(v) for k, v in source_texts.items()}
+        bm25_doc_ids, bm25_index = build_or_get_bm25_index(
+            workspace_id, clean_sources
+        )
+
+    combsum_scores: dict[str, float] = defaultdict(float)
+    matched_counts: dict[str, int] = defaultdict(int)
+    highlighted_sentences: list[dict] = []
+
+    for sent, (_span_id, _sent_text, sent_embedding) in zip(
+        sentences, encoded_spans
+    ):
+        chunk_results = search(
+            workspace_id, sent_embedding, top_k=top_k_per_span
+        )
+        dense_doc_scores = aggregate_chunk_scores(chunk_results, method="max")
+        dense_ranked = sorted(
+            dense_doc_scores.items(), key=lambda x: x[1], reverse=True
+        )[:top_k_per_span]
+
+        sparse_ranked: list[tuple[str, float]] = []
+        if bm25_index is not None:
+            sparse_ranked = _search_bm25(
+                bm25_index, bm25_doc_ids, sent, top_k=top_k_per_span
+            )
+
+        # Per-span RRF (K = 1) summed via raw CombSUM (option 6a)
+        span_fused = rrf_fuse_rankings(
+            sparse_ranked, dense_ranked, rrf_k=rrf_k
+        )
+        for doc_id, score in span_fused.items():
+            combsum_scores[doc_id] += score
+
+        # Track matched sentences for 8c percentages & highlighted_paragraphs (#9)
+        if dense_ranked:
+            best_doc_id, best_sim = dense_ranked[0]
+            if best_sim >= sentence_match_threshold:
+                matched_counts[best_doc_id] += 1
+                highlighted_sentences.append(
+                    {
+                        "text": sent,
+                        "doc_id": best_doc_id,
+                        "match_percentage": round(
+                            max(0.0, min(1.0, best_sim)) * 100, 1
+                        ),
+                    }
+                )
+
+    ranked = sorted(combsum_scores.items(), key=lambda x: x[1], reverse=True)
+    if top_k is not None:
+        ranked = ranked[:top_k]
 
     return {
-        doc_id: alpha * dense_norm.get(doc_id, 0.0) + (1 - alpha) * bm25_norm.get(doc_id, 0.0)
-        for doc_id in all_docs
+        "results": ranked,
+        "total_sentences": len(sentences),
+        "matched_counts": dict(matched_counts),
+        "highlighted_sentences": highlighted_sentences,
     }
 
 
 def retrieve(
-    workspace_id,
-    query_text,
+    workspace_id: str,
+    query_text: str,
     top_k: int | None = None,
     source_texts: dict[str, str] | None = None,
 ) -> list[tuple[str, float]]:
-    """
-    Full retrieval pipeline: chunk query → encode → search → aggregate → (optionally fuse with BM25) → rank.
-
-    Args:
-        workspace_id:  Qdrant collection to search in
-        query_text:    raw query text (will be chunked and encoded internally)
-        top_k:         how many documents to return (None = return all)
-        source_texts:  optional dict {doc_id: text} — if provided, BM25 is run and fused with dense
-
-    Returns:
-        list of (doc_id, score) sorted by score descending
-    """
-    query_text = clean_text(query_text)
-    encoded = encode_chunks([("query", query_text)])
-    _, _, query_embedding = encoded[0]
-
-    chunk_results = search(workspace_id, query_embedding, top_k=1000)
-    doc_scores = aggregate_chunk_scores(chunk_results, method="max")
-
-    if source_texts:
-        clean_sources = {k: clean_text(v) for k, v in source_texts.items()}
-        bm25_scores = run_bm25(clean_sources, query_text)
-        doc_scores = fuse(doc_scores, bm25_scores)
-
-    ranked = sorted(doc_scores.items(), key=lambda x: x[1], reverse=True)
-
-    if top_k is not None:
-        ranked = ranked[:top_k]
-
-    return ranked
+    """Backward-compatible wrapper returning sorted (doc_id, combsum_score) pairs."""
+    return retrieve_with_spans(
+        workspace_id=workspace_id,
+        query_text=query_text,
+        source_texts=source_texts,
+        top_k=top_k,
+    )["results"]

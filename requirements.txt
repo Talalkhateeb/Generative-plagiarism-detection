@@ -2,7 +2,7 @@ qdrant-client
 sentence-transformers
 transformers
 torch
-rank-bm25
+bm25s
 fastapi
 uvicorn
 pdfplumber

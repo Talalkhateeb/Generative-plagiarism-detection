@@ -1,35 +1,50 @@
-from sentence_transformers import SentenceTransformer
-import torch
+"""Dense bi-encoder using Alibaba-NLP/gte-base-en-v1.5 (768-dim)."""
 
-MODEL_NAME = "BAAI/bge-m3"
+import torch
+from sentence_transformers import SentenceTransformer
+
+MODEL_NAME = "Alibaba-NLP/gte-base-en-v1.5"
+VECTOR_DIM = 768
 BATCH_SIZE = 16
 
-# Load once — not per request
+# Load once lazily — not at import time or per request
 _model = None
-def get_model():
+
+
+def get_model() -> SentenceTransformer:
     global _model
     if _model is None:
         device = "cuda" if torch.cuda.is_available() else "cpu"
-        _model = SentenceTransformer(MODEL_NAME, device=device)
+        _model = SentenceTransformer(
+            MODEL_NAME,
+            device=device,
+            trust_remote_code=True,
+        )
     return _model
 
-def encode_chunks(chunks) -> list[tuple[str, str, list[float]]]:
+
+def encode_chunks(
+    chunks: list[tuple[str, str]],
+) -> list[tuple[str, str, list[float]]]:
     """
     Takes (doc_id, chunk_text) tuples.
-    Returns (doc_id, chunk_text, embedding) tuples.
-    BGE-M3 does not use query/passage prefixes — no prefix added.
+    Returns (doc_id, chunk_text, embedding) tuples with L2-normalized embeddings.
     """
-    model = get_model()
+    if not chunks:
+        return []
 
+    model = get_model()
     doc_ids = [doc_id for doc_id, _ in chunks]
     texts = [chunk_text for _, chunk_text in chunks]
 
     embeddings = model.encode(
         texts,
         normalize_embeddings=True,
-        show_progress_bar=True,
+        show_progress_bar=False,
         batch_size=BATCH_SIZE,
         convert_to_numpy=True,
     )
-
-    return [(doc_ids[i], chunks[i][1], embeddings[i].tolist()) for i in range(len(chunks))]
+    return [
+        (doc_ids[i], texts[i], embeddings[i].tolist())
+        for i in range(len(chunks))
+    ]
