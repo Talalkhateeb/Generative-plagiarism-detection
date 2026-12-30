@@ -9,5 +9,3 @@ pdfplumber
 python-docx
 python-multipart
 requests
-peft
-huggingface-hub
