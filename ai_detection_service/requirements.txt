@@ -1,0 +1,9 @@
+fastapi
+uvicorn
+torch
+transformers
+peft
+huggingface-hub
+pdfplumber
+python-docx
+requests
