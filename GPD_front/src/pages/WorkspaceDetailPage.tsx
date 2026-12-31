@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react'
 import { useParams, useNavigate, useLocation } from 'react-router-dom'
 import {
-  ChevronLeft, Send, CheckCircle, FileText, Download, RotateCcw
+  ChevronLeft, Send, CheckCircle, FileText, Download, RotateCcw, Check, FileSearch, Sparkles
 } from 'lucide-react'
 import { Card, Badge, Button, FileRow, DropZone, Alert } from '@/app/components/ui'
 import { useWorkspaces } from '@/app/context/WorkspaceContext'
@@ -240,6 +240,9 @@ export default function WorkspaceDetailPage() {
     }
 
     setLoading(true)
+    setResults(null)
+    setActiveDocId(null)
+    setFocusedSource(null)
     workspacesAPI.get(wsId)
       .then(res => {
         const data = res.data
@@ -259,6 +262,15 @@ export default function WorkspaceDetailPage() {
   // Resume polling if the latest submission is running; otherwise reflect its real status
   useEffect(() => {
     if (loading || wsId === 0 || results || isPolling) return
+    const requestedSubId = Number(location.state?.submissionId)
+    const requestedSub =
+      requestedSubId && !isNaN(requestedSubId)
+        ? submissions.find(s => Number(s.id) === requestedSubId && s.status === 'completed' && s.document_results?.length > 0)
+        : undefined
+    if (requestedSub) {
+      setResults(requestedSub.document_results)
+      return
+    }
     const latest = submissions[0]
     if (!latest) return
     if (latest.status === 'pending' || latest.status === 'processing') {
@@ -273,7 +285,7 @@ export default function WorkspaceDetailPage() {
     if (latest.status === 'completed' && latest.document_results?.length > 0) {
       setResults(latest.document_results)
     }
-  }, [loading, submissions.length])
+  }, [loading, submissions.length, location.state?.submissionId])
 
   useEffect(() => {
     if (!results?.length) {
@@ -281,11 +293,17 @@ export default function WorkspaceDetailPage() {
       setFocusedSource(null)
       return
     }
+    const requestedDocId = Number(location.state?.docId)
+    if (requestedDocId && results.some(r => r.document_id === requestedDocId)) {
+      setActiveDocId(requestedDocId)
+      setFocusedSource(null)
+      return
+    }
     if (!results.some(r => r.document_id === activeDocId)) {
       setActiveDocId(results[0].document_id)
       setFocusedSource(null)
     }
-  }, [results])
+  }, [results, location.state?.docId])
 
   const activeDoc = useMemo(
     () => (results?.length ? results.find(r => r.document_id === activeDocId) ?? results[0] : null),
@@ -1084,12 +1102,64 @@ export default function WorkspaceDetailPage() {
                     : setupMessage()}
                 </p>
               </div>
-              <div className="flex gap-4 text-sm">
-                <label className="flex items-center gap-2 cursor-pointer">
-                  <input type="checkbox" checked={runPlag} onChange={e => setRunPlag(e.target.checked)} /> Plagiarism check
+              <div className="flex flex-wrap gap-3">
+                <label
+                  className={`group flex cursor-pointer select-none items-center gap-2.5 rounded-lg border px-4 py-2.5 transition-all duration-150 ${
+                    runPlag
+                      ? 'border-primary/50 bg-primary/10'
+                      : 'border-border bg-background hover:border-primary/40'
+                  }`}
+                >
+                  <input
+                    type="checkbox"
+                    checked={runPlag}
+                    onChange={e => setRunPlag(e.target.checked)}
+                    className="peer sr-only"
+                  />
+                  <span
+                    aria-hidden="true"
+                    className={`h-5 w-5 rounded-[6px] inline-flex shrink-0 items-center justify-center border transition-all duration-150 peer-focus-visible:ring-2 peer-focus-visible:ring-ring peer-focus-visible:ring-offset-2 peer-focus-visible:ring-offset-card ${
+                      runPlag
+                        ? 'border-primary bg-primary text-primary-foreground shadow-sm'
+                        : 'border-border bg-background group-hover:border-primary/60'
+                    }`}
+                  >
+                    {runPlag && <Check size={13} strokeWidth={3} />}
+                  </span>
+                  <FileSearch
+                    size={15}
+                    className={runPlag ? 'text-primary shrink-0' : 'text-muted-foreground shrink-0'}
+                  />
+                  <span className="text-sm font-medium whitespace-nowrap">Plagiarism check</span>
                 </label>
-                <label className="flex items-center gap-2 cursor-pointer">
-                  <input type="checkbox" checked={runAi} onChange={e => setRunAi(e.target.checked)} /> AI detection
+                <label
+                  className={`group flex cursor-pointer select-none items-center gap-2.5 rounded-lg border px-4 py-2.5 transition-all duration-150 ${
+                    runAi
+                      ? 'border-primary/50 bg-primary/10'
+                      : 'border-border bg-background hover:border-primary/40'
+                  }`}
+                >
+                  <input
+                    type="checkbox"
+                    checked={runAi}
+                    onChange={e => setRunAi(e.target.checked)}
+                    className="peer sr-only"
+                  />
+                  <span
+                    aria-hidden="true"
+                    className={`h-5 w-5 rounded-[6px] inline-flex shrink-0 items-center justify-center border transition-all duration-150 peer-focus-visible:ring-2 peer-focus-visible:ring-ring peer-focus-visible:ring-offset-2 peer-focus-visible:ring-offset-card ${
+                      runAi
+                        ? 'border-primary bg-primary text-primary-foreground shadow-sm'
+                        : 'border-border bg-background group-hover:border-primary/60'
+                    }`}
+                  >
+                    {runAi && <Check size={13} strokeWidth={3} />}
+                  </span>
+                  <Sparkles
+                    size={15}
+                    className={runAi ? 'text-primary shrink-0' : 'text-muted-foreground shrink-0'}
+                  />
+                  <span className="text-sm font-medium whitespace-nowrap">AI detection</span>
                 </label>
               </div>
               <Button onClick={handleSubmit} disabled={!canSubmit} size="lg">
