@@ -46,6 +46,32 @@ const aiScore = (r: DocumentResult) => {
 }
 const segHit = (s: any, t: number) => !!s.highlight && (s.match_percentage ?? 100) >= t
 const plagSegs = (r: DocumentResult, t = 0) => (r.highlighted_segments ?? []).filter((s: any) => segHit(s, t))
+const hasPerSegMatch = (r: DocumentResult) =>
+  ((r.highlighted_segments ?? []) as any[]).some(s => s.match_percentage != null)
+// Live file-level plagiarism score based on current slider threshold
+const plagScoreAt = (r: DocumentResult, t: number) => {
+  const segs = (r.highlighted_segments ?? []) as any[]
+  if (!segs.length || !hasPerSegMatch(r)) return r.plagiarism_score ?? 0
+  const hits = segs.filter(s => segHit(s, t)).length
+  return Math.round((hits / segs.length) * 1000) / 10
+}
+// Live per-source percentages based on current slider threshold
+const matchedSourcesAt = (r: DocumentResult, t: number) => {
+  const segs = (r.highlighted_segments ?? []) as any[]
+  if (!segs.length || !hasPerSegMatch(r)) return r.matched_sources ?? []
+  const counts: Record<string, number> = {}
+  segs.forEach(s => {
+    if (segHit(s, t) && s.source) {
+      counts[s.source] = (counts[s.source] ?? 0) + 1
+    }
+  })
+  return Object.entries(counts)
+    .map(([source, count]) => ({
+      source,
+      match: Math.round((count / segs.length) * 1000) / 10,
+    }))
+    .sort((a, b) => b.match - a.match)
+}
 const hasAiData = (r: DocumentResult) => (r.ai_segments ?? []).length > 0 || (r.ai_result !== null && r.ai_result !== undefined)
 const isSuspicious = (r: DocumentResult, aiT: number, plagT: number) =>
   (r.plagiarism_checked && plagSegs(r, plagT).length > 0) ||
@@ -98,11 +124,13 @@ function DocRow({ name, badge, children }: { name: string; badge: React.ReactNod
 // ── Plagiarism: all paragraphs, matched ones coloured per source + legend ───────
 function PlagDocRow({ result, threshold }: { result: DocumentResult; threshold: number }) {
   const segs = (result.highlighted_segments ?? []) as any[]
-  const sources = Array.from(new Set(segs.filter(s => s.highlight && s.source).map(s => s.source as string)))
+  const liveScore = plagScoreAt(result, threshold)
+  const sourceStats = matchedSourcesAt(result, threshold)
+  const sources = sourceStats.map(ms => ms.source)
   const color = (src?: string) => SRC_COLORS[Math.max(0, sources.indexOf(src ?? '')) % SRC_COLORS.length]
   return (
     <DocRow name={result.document_name}
-      badge={<Badge variant={scoreBadgeVariant(result.plagiarism_score)}>{result.plagiarism_score}%</Badge>}>
+      badge={<Badge variant={scoreBadgeVariant(liveScore)}>{liveScore}%</Badge>}>
       <div className="space-y-2 max-h-96 overflow-y-auto">
         {segs.map((s, i) => (
           <p key={i} className="text-sm leading-6 rounded-md px-3 py-2"
@@ -116,11 +144,12 @@ function PlagDocRow({ result, threshold }: { result: DocumentResult; threshold: 
         ))}
       </div>
       <div className="mt-3 space-y-1">
-        {sources.map((src, i) => (
-          <div key={src} className="flex items-center gap-2 text-xs">
+        {sourceStats.map((ms, i) => (
+          <div key={ms.source} className="flex items-center gap-2 text-xs">
             <span className="w-3 h-3 rounded-sm" style={{ backgroundColor: SRC_COLORS[i % SRC_COLORS.length].fg }} />
             <span className="font-semibold">Source{i + 1}</span>
-            <span className="text-muted-foreground truncate">= {src}</span>
+            <span className="text-muted-foreground truncate">= {ms.source}</span>
+            <span className="font-mono font-semibold ml-auto">{ms.match}%</span>
           </div>
         ))}
       </div>
@@ -173,7 +202,7 @@ export default function WorkspaceDetailPage() {
   const [runPlag,     setRunPlag]     = useState(true)
   const [runAi,       setRunAi]       = useState(false)
   const [aiThreshold, setAiThreshold] = useState(50)
-  const [plagThreshold, setPlagThreshold] = useState(0)
+  const [plagThreshold, setPlagThreshold] = useState(50)
 
   useEffect(() => {
     mountedRef.current = true
@@ -435,15 +464,19 @@ export default function WorkspaceDetailPage() {
       // Suspicious files only, ranked by worst score
       const sus = results
         .filter(r => isSuspicious(r, aiThreshold, plagThreshold))
-        .sort((x, y) => Math.max(y.plagiarism_score, aiScore(y)) - Math.max(x.plagiarism_score, aiScore(x)))
+        .sort((x, y) => Math.max(plagScoreAt(y, plagThreshold), aiScore(y)) - Math.max(plagScoreAt(x, plagThreshold), aiScore(x)))
 
       sus.forEach((r, idx) => {
         addLine(`${idx + 1}. ${r.document_name}`, 13, true)
         gap(2)
         if (hasAiData(r)) { addLine(`AI score: ${aiScore(r)}%`, 11, true, '#7c3aed'); gap(2) }
-        if (r.plagiarism_checked && r.matched_sources.length > 0) {
-          addLine('Plagiarism source ranking:', 10, true)
-          r.matched_sources.forEach((ms, i) => addLine(`  #${i + 1}  ${ms.source}  -  ${ms.match}%`, 10))
+        if (r.plagiarism_checked) {
+          const liveSources = matchedSourcesAt(r, plagThreshold)
+          addLine(`Plagiarism score: ${plagScoreAt(r, plagThreshold)}%`, 11, true, '#d97706'); gap(2)
+          if (liveSources.length > 0) {
+            addLine('Plagiarism source ranking:', 10, true)
+            liveSources.forEach((ms, i) => addLine(`  #${i + 1}  ${ms.source}  -  ${ms.match}%`, 10))
+          }
         }
         gap(6)
         if (idx < sus.length - 1) { doc.setDrawColor(220, 220, 220); doc.line(15, y, pageW - 15, y); gap(8) }
@@ -463,9 +496,13 @@ export default function WorkspaceDetailPage() {
   const plagResults = results ? results.filter(r => r.plagiarism_checked) : []
   const anyAi = !!results?.some(hasAiData)
   const anyPlag = !!results?.some(r => r.plagiarism_checked)
-  const plagList = results ? results.filter(r => r.plagiarism_checked && plagSegs(r, plagThreshold).length > 0).sort((x, y) => y.plagiarism_score - x.plagiarism_score) : []
+  const plagList = results
+    ? results
+        .filter(r => r.plagiarism_checked && plagSegs(r, plagThreshold).length > 0)
+        .sort((x, y) => plagScoreAt(y, plagThreshold) - plagScoreAt(x, plagThreshold))
+    : []
   const aiList = results ? results.filter(r => hasAiData(r) && (r.ai_segments ?? []).some(sg => sg.ai_probability >= aiThreshold)).sort((x, y) => aiScore(y) - aiScore(x)) : []
-  const worstScore = plagResults.length ? Math.max(...plagResults.map(r => r.plagiarism_score)) : null
+  const worstScore = plagResults.length ? Math.max(...plagResults.map(r => plagScoreAt(r, plagThreshold))) : null
 
   return (
     <div className="space-y-5 animate-fade-in">
