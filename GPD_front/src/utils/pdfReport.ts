@@ -35,7 +35,7 @@ export async function downloadPDFReport(result: AnalysisResult, workspace: Works
 
   // Score box
   const score = result.overall_score
-  const scoreColor: [number,number,number] = score < 15 ? [34,197,94] : score < 30 ? [234,179,8] : [239,68,68]
+  const scoreColor: [number,number,number] = score < 40 ? [34,197,94] : score < 70 ? [234,179,8] : [239,68,68]
   doc.setFillColor(...scoreColor)
   doc.roundedRect(margin, y, 50, 20, 3, 3, 'F')
   doc.setTextColor(255, 255, 255)

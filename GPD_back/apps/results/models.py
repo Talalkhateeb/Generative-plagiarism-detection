@@ -104,11 +104,9 @@ class MatchedSource(models.Model):
         return f'{src}: {self.match_percentage}%'
 
     def get_color(self):
-        if self.match_percentage >= 20:
+        if self.match_percentage >= 70:
             return '#ef4444'   # red   — high risk
-        elif self.match_percentage >= 10:
+        elif self.match_percentage >= 40:
             return '#f97316'   # orange — medium
-        elif self.match_percentage >= 5:
-            return '#eab308'   # yellow — low
         else:
-            return '#22c55e'   # green  — negligible
+            return '#22c55e'   # green  — low

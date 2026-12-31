@@ -251,7 +251,7 @@ export default function DashboardPage() {
           </Card>
           <Card className="p-5">
             <h3 className="font-semibold text-sm mb-3">Score Guide</h3>
-            {[{label:'Low',range:'0–15%',c:'bg-emerald-500'},{label:'Medium',range:'15–30%',c:'bg-amber-500'},{label:'High',range:'30%+',c:'bg-destructive'}].map(l => (
+            {[{label:'Low',range:'0–40%',c:'bg-emerald-500'},{label:'Medium',range:'40–70%',c:'bg-amber-500'},{label:'High',range:'70%+',c:'bg-destructive'}].map(l => (
               <div key={l.label} className="flex items-center gap-2 mb-2 last:mb-0">
                 <div className={`w-2 h-2 rounded-full ${l.c}`}/><span className="text-xs">{l.label}</span>
                 <span className="text-xs text-muted-foreground ml-auto font-mono">{l.range}</span>

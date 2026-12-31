@@ -35,8 +35,8 @@ const SOURCE_BAR_COLORS = [
 ]
 
 function scoreColor(score: number) {
-  if (score >= 50) return 'text-rose-500'
-  if (score >= 25) return 'text-amber-500'
+  if (score >= 70) return 'text-rose-500'
+  if (score >= 40) return 'text-amber-500'
   return 'text-emerald-500'
 }
 
@@ -54,10 +54,15 @@ const formatElapsed = (sec: number) => {
 }
 
 // ── Helpers ────────────────────────────────────────────────────────────────────
-const aiScore = (r: DocumentResult) => {
+const aiScoreAt = (r: DocumentResult, t: number) => {
   const segs = r.ai_segments ?? []
-  const w = segs.reduce((a, s) => a + (s.words || 1), 0)
-  return w ? Math.round(segs.reduce((a, s) => a + s.ai_probability * (s.words || 1), 0) / w) : 0
+  const totalWords = segs.reduce((a, s) => a + (s.words || 1), 0)
+  if (!totalWords) return 0
+  const flaggedWords = segs.reduce(
+    (a, s) => a + (s.ai_probability >= t ? (s.words || 1) : 0),
+    0
+  )
+  return Math.round((flaggedWords / totalWords) * 1000) / 10
 }
 
 const segHit = (s: any, t: number) => !!s.highlight && (s.match_percentage ?? 100) >= t
@@ -321,8 +326,8 @@ export default function WorkspaceDetailPage() {
   )
 
   const activeDocAiScore = useMemo(
-    () => (activeDoc && hasAiData(activeDoc) ? aiScore(activeDoc) : null),
-    [activeDoc]
+    () => (activeDoc && hasAiData(activeDoc) ? aiScoreAt(activeDoc, aiThreshold) : null),
+    [activeDoc, aiThreshold]
   )
 
   const activeDocSources = useMemo(
@@ -557,8 +562,8 @@ export default function WorkspaceDetailPage() {
       }
 
       const scoreColors = (score: number, kind: 'plag' | 'ai') => {
-        const high = kind === 'plag' ? score >= 30 : score >= 60
-        const mid = kind === 'plag' ? score >= 15 : score >= 30
+        const high = score >= 70
+        const mid = score >= 40
         if (high) return { bg: [254, 242, 242] as [number, number, number], text: [220, 38, 38] as [number, number, number] }
         if (mid) return { bg: [255, 251, 235] as [number, number, number], text: [217, 119, 6] as [number, number, number] }
         return { bg: [236, 253, 245] as [number, number, number], text: [4, 120, 87] as [number, number, number] }
@@ -588,8 +593,8 @@ export default function WorkspaceDetailPage() {
         .filter(r => isSuspicious(r, aiThreshold, plagThreshold))
         .sort(
           (a, b) =>
-            Math.max(plagScoreAt(b, plagThreshold), aiScore(b)) -
-            Math.max(plagScoreAt(a, plagThreshold), aiScore(a))
+            Math.max(plagScoreAt(b, plagThreshold), aiScoreAt(b, aiThreshold)) -
+            Math.max(plagScoreAt(a, plagThreshold), aiScoreAt(a, aiThreshold))
         )
 
       const dateStr = new Date().toLocaleDateString('en-US', {
@@ -692,7 +697,7 @@ export default function WorkspaceDetailPage() {
           // Circular score badges on the right
           let badgeRight = pageW - margin
           if (hasAi) {
-            drawScoreBadge(badgeRight - 14, y, aiScore(r), 'AI', 'ai')
+            drawScoreBadge(badgeRight - 14, y, aiScoreAt(r, aiThreshold), 'AI', 'ai')
             badgeRight -= 28
           }
           if (hasPlag) {

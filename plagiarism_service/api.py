@@ -11,7 +11,8 @@ import requests
 from fastapi import BackgroundTasks, FastAPI
 from pydantic import BaseModel
 
-from pipeline.chunker import chunk_document
+from pipeline.chunker import split_sentences
+from pipeline.cleaner import clean_text
 from pipeline.encoder import encode_chunks
 from pipeline.extractor import extract_text_from_bytes
 from pipeline.reranker import rerank
@@ -164,7 +165,8 @@ def run_analysis(req: AnalyzeRequest) -> None:
             _write_cached_source(workspace_id, doc_id, src_text)
             if indexed:
                 continue
-            chunks = chunk_document(doc_id=doc_id, text=src_text)
+            cleaned_src = clean_text(src_text)
+            chunks = [(doc_id, sent) for sent in split_sentences(cleaned_src)]
             encoded = encode_chunks(chunks)
             upsert_chunks(workspace_id, encoded)
 

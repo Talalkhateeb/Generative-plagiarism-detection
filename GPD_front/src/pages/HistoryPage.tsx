@@ -19,10 +19,10 @@ const getCircleTint = (tone: 'danger' | 'warning' | 'success') => {
 }
 
 const getPlagCircleClass = (s: number) =>
-  getCircleTint(s >= 30 ? 'danger' : s >= 15 ? 'warning' : 'success')
+  getCircleTint(s >= 70 ? 'danger' : s >= 40 ? 'warning' : 'success')
 
 const getAiCircleClass = (s: number) =>
-  getCircleTint(s >= 60 ? 'danger' : s >= 30 ? 'warning' : 'success')
+  getCircleTint(s >= 70 ? 'danger' : s >= 40 ? 'warning' : 'success')
 
 const calcAiScore = (r: DocumentResult) => {
   const segs = r.ai_segments ?? []
@@ -59,7 +59,7 @@ function SubmissionRow({
   const date = h.date ?? h.created_at?.split('T')[0] ?? '—'
 
   const scoreColor = (s: number) =>
-    s >= 30 ? 'text-red-400' : s >= 15 ? 'text-orange-400' : 'text-emerald-400'
+    s >= 70 ? 'text-red-400' : s >= 40 ? 'text-orange-400' : 'text-emerald-400'
 
   return (
     <div className="border-b border-border last:border-0">
