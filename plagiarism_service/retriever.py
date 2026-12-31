@@ -13,7 +13,6 @@ from qdrant_store import search
 AGGREGATION_METHODS = ("max",)
 RRF_K = 1                          # Smoothing constant selected by Team JLP
 TOP_K_PER_SPAN = 1000              # Candidate depth per sentence span
-SENTENCE_MATCH_THRESHOLD = 0.72    # Cosine similarity threshold for 8c / highlights
 
 # Cached BM25s indexes keyed by workspace_id -> (signature, doc_ids, bm25_index)
 _bm25_cache: dict[str, tuple[str, list[str], bm25s.BM25]] = {}
@@ -135,7 +134,6 @@ def retrieve_with_spans(
     top_k: int | None = None,
     top_k_per_span: int = TOP_K_PER_SPAN,
     rrf_k: int = RRF_K,
-    sentence_match_threshold: float = SENTENCE_MATCH_THRESHOLD,
 ) -> dict:
     """
     Full Team JLP span-based hybrid retrieval pipeline (span size = 1):
@@ -146,7 +144,7 @@ def retrieve_with_spans(
        - Dense search over Qdrant chunks + max-pool to doc level.
        - BM25 search over full source documents.
        - Fuse sparse & dense rankings with RRF (K = 1).
-       - Record best dense match for 8c percentages & highlighted_paragraphs.
+       - Record best dense match with its similarity % (no fixed cutoff).
     5. Aggregate span-level RRF scores with CombSUM (raw scores).
 
     Returns dict with:
@@ -207,20 +205,19 @@ def retrieve_with_spans(
         for doc_id, score in span_fused.items():
             combsum_scores[doc_id] += score
 
-        # Track matched sentences for 8c percentages & highlighted_paragraphs (#9)
+        # Return every sentence with its best similarity so the UI slider controls thresholding
         if dense_ranked:
             best_doc_id, best_sim = dense_ranked[0]
-            if best_sim >= sentence_match_threshold:
-                matched_counts[best_doc_id] += 1
-                highlighted_sentences.append(
-                    {
-                        "text": sent,
-                        "doc_id": best_doc_id,
-                        "match_percentage": round(
-                            max(0.0, min(1.0, best_sim)) * 100, 1
-                        ),
-                    }
-                )
+            matched_counts[best_doc_id] += 1
+            highlighted_sentences.append(
+                {
+                    "text": sent,
+                    "doc_id": best_doc_id,
+                    "match_percentage": round(
+                        max(0.0, min(1.0, best_sim)) * 100, 1
+                    ),
+                }
+            )
 
     ranked = sorted(combsum_scores.items(), key=lambda x: x[1], reverse=True)
     if top_k is not None:

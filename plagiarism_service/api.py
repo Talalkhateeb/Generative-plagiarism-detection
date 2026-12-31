@@ -14,6 +14,10 @@ from retriever import retrieve_with_spans
 
 app = FastAPI()
 
+# Matches the frontend slider default (used only for the initial DB summary;
+# the workspace UI recalculates scores and sources live from all sentences).
+INITIAL_THRESHOLD = float(os.getenv("INITIAL_THRESHOLD", "50.0"))
+
 
 class SourceItem(BaseModel):
     source_id: int
@@ -64,17 +68,22 @@ def run_analysis(req: AnalyzeRequest) -> None:
         )
         results = retrieval["results"]
         total_sentences = retrieval["total_sentences"]
-        matched_counts = retrieval["matched_counts"]
         highlighted_raw = retrieval["highlighted_sentences"]
 
         # Step 4: cross-encoder reranker for final candidate ordering
         if results and os.getenv("USE_RERANKER", "1") == "1":
             results = rerank(results, doc_text, source_texts)
 
-        # Step 5: compute matched-sentence percentages & highlighted_paragraphs
+        # Step 5: initial DB summary at INITIAL_THRESHOLD + return all sentences for live slider
+        summary_counts: dict[str, int] = {}
+        for item in highlighted_raw:
+            if item["match_percentage"] >= INITIAL_THRESHOLD:
+                doc_id = item["doc_id"]
+                summary_counts[doc_id] = summary_counts.get(doc_id, 0) + 1
+
         if total_sentences > 0:
             plagiarism_score = round(
-                (len(highlighted_raw) / total_sentences) * 100, 1
+                (sum(summary_counts.values()) / total_sentences) * 100, 1
             )
             plagiarism_score = min(100.0, max(0.0, plagiarism_score))
             original_percentage = round(max(0.0, 100.0 - plagiarism_score), 1)
@@ -87,7 +96,7 @@ def run_analysis(req: AnalyzeRequest) -> None:
                 "source_id": int(doc_id),
                 "source_name": source_name_by_id.get(doc_id, doc_id),
                 "match_percentage": round(
-                    (matched_counts.get(doc_id, 0) / total_sentences) * 100, 1
+                    (summary_counts.get(doc_id, 0) / total_sentences) * 100, 1
                 )
                 if total_sentences > 0
                 else 0.0,
