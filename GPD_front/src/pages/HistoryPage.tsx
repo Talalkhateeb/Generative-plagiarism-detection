@@ -5,7 +5,7 @@ import { Card, Badge, Button } from '@/app/components/ui'
 import { submissionsAPI } from '@/services/api'
 import type { DocumentResult } from '@/types'
 
-// ── Per-submission row (expandable) ──────────────────────────────────────────
+// ── Per-submission row (expandable) 
 function SubmissionRow({ h, onOpen }: { h: any; onOpen: () => void }) {
   const [expanded, setExpanded] = useState(false)
   const docResults: DocumentResult[] = h.document_results ?? []
@@ -42,20 +42,23 @@ function SubmissionRow({ h, onOpen }: { h: any; onOpen: () => void }) {
         <span className="col-span-2 text-xs font-mono text-muted-foreground">{date}</span>
         <div className="col-span-2">
           {worstScore !== null
-            ? <span className={`text-sm font-bold font-mono ${scoreColor(worstScore)}`}>
-                {worstScore}%
-              </span>
+            ? <div>
+                <span className={`text-sm font-bold font-mono ${scoreColor(worstScore)}`}>
+                  {worstScore}%
+                </span>
+                <p className="text-[10px] text-muted-foreground">at 50%</p>
+              </div>
             : <span className="text-xs text-muted-foreground">—</span>
           }
         </div>
         <div className="col-span-2">
           <Badge variant={
-            h.status === 'completed' ? 'success' :
-            h.status === 'processing' ? 'warning' :
-            h.status === 'pending' ? 'warning' :
+            h.status === 'completed'  ? 'success' :
+            h.status === 'failed'     ? 'danger'  :
+            h.status === 'processing' || h.status === 'pending' ? 'warning' :
             'default'
           }>
-            {h.status === 'processing' ? '⏳ Processing…' : h.status}
+            {h.status === 'processing' ? 'Processing…' : h.status}
           </Badge>
         </div>
         <div className="col-span-2 flex justify-end">

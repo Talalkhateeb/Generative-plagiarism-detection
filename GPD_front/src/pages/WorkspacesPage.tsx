@@ -120,8 +120,13 @@ export default function WorkspacesPage() {
                 {w.created_at} · {w.sources_count} sources · {w.documents_count} docs
               </p>
               <div className="flex items-center justify-between">
-                <Badge variant={w.status === 'analyzed' ? 'success' : w.status === 'pending' ? 'warning' : 'default'}>
-                  {w.status}
+                <Badge variant={
+                  w.status === 'analyzed'   ? 'success' :
+                  w.status === 'failed'     ? 'danger'  :
+                  w.status === 'pending' || w.status === 'processing' ? 'warning' :
+                  'default'
+                }>
+                  {w.status === 'processing' ? 'Processing…' : w.status}
                 </Badge>
                 <button onClick={() => navigate(`/workspaces/${w.id}`)}
                   className="flex items-center gap-1 text-xs text-primary hover:underline">

@@ -1,25 +1,13 @@
-"""
-AI Model Integration — Celery Task
-===================================
-New flow with Storage Microservice:
-
-  1. Django stores files in MinIO via Storage Service
-  2. SQL DB stores only file_key (MinIO path)
-  3. Celery sends workspace_id + doc_ids + source_ids to AI via RabbitMQ
-  4. AI fetches files from MinIO using presigned URLs
-  5. AI stores results back in MinIO via Storage Service POST /result
-  6. Celery polls Storage Service GET /result until ready
-  7. Celery saves result to SQL DB
-"""
+"""AI Model Integration — Celery Task"""
 import logging
 import requests
 from celery import shared_task
+from django.conf import settings
 from apps.submissions.models import Submission
-from apps.results.models import DocumentResult, MatchedSource
-from apps.workspaces.models import Source
+from apps.results.models import DocumentResult
 
 logger = logging.getLogger(__name__)
-from django.conf import settings
+
 
 def _get_presigned_url(file_key: str) -> str:
     """Get a presigned download URL from storage service."""
@@ -77,8 +65,13 @@ def _send_ai_detection(submission, document) -> bool:
 def analyze_submission(self, submission_id: int):
     try:
         submission = Submission.objects.select_related('workspace').get(pk=submission_id)
+        if submission.status == 'completed':
+            return {'status': 'completed', 'documents_queued': 0}
+
         submission.status = 'processing'
         submission.save(update_fields=['status'])
+        submission.workspace.status = 'processing'
+        submission.workspace.save(update_fields=['status'])
 
         documents = list(submission.documents.all())
         sources   = list(submission.sources.all())
@@ -90,22 +83,39 @@ def analyze_submission(self, submission_id: int):
         if not submission.run_plagiarism and not submission.run_ai:
             raise ValueError('At least one of run_plagiarism or run_ai must be enabled')
 
+        existing = {
+            r.document_id: r
+            for r in DocumentResult.objects.filter(submission=submission)
+        }
+
+        dispatched = 0
         for document in documents:
-            if submission.run_plagiarism:
+            doc_res = existing.get(document.id)
+            if submission.run_plagiarism and not (doc_res and doc_res.plagiarism_done):
                 _send_plagiarism(submission, document, sources)
-            if submission.run_ai:
+                dispatched += 1
+            if submission.run_ai and not (doc_res and doc_res.ai_done):
                 _send_ai_detection(submission, document)
+                dispatched += 1
 
         logger.info(
             f'Submission #{submission_id} dispatched '
-            f'(plag={submission.run_plagiarism}, ai={submission.run_ai}, docs={len(documents)})'
+            f'(plag={submission.run_plagiarism}, ai={submission.run_ai}, '
+            f'docs={len(documents)}, calls={dispatched})'
         )
         return {'status': 'processing', 'documents_queued': len(documents)}
     except Exception as exc:
-        logger.error(f'Failed sending submission #{submission_id} (attempt {self.request.retries + 1}/{self.max_retries + 1}): {exc}')
+        logger.error(
+            f'Failed sending submission #{submission_id} '
+            f'(attempt {self.request.retries + 1}/{self.max_retries + 1}): {exc}'
+        )
         if self.request.retries >= self.max_retries:
             try:
-                Submission.objects.filter(pk=submission_id).update(status='failed')
+                sub = Submission.objects.select_related('workspace').get(pk=submission_id)
+                sub.status = 'failed'
+                sub.save(update_fields=['status'])
+                sub.workspace.status = 'failed'
+                sub.workspace.save(update_fields=['status'])
             except Exception:
                 pass
             raise

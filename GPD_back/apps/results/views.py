@@ -42,7 +42,7 @@ def save_ai_result(data):
             return {'error': 'Missing or unrecognized pipeline'}, 400
 
     try:
-        submission = Submission.objects.get(pk=submission_id)
+        submission = Submission.objects.select_related('workspace').get(pk=submission_id)
     except Submission.DoesNotExist:
         return {'error': 'Submission not found'}, 404
 
@@ -50,6 +50,8 @@ def save_ai_result(data):
         logger.error(f'AI [{pipeline}] reported error for submission #{submission_id}: {error}')
         submission.status = 'failed'
         submission.save(update_fields=['status'])
+        submission.workspace.status = 'failed'
+        submission.workspace.save(update_fields=['status'])
         return {'status': 'error recorded'}, 200
 
     try:
@@ -105,7 +107,11 @@ def save_ai_result(data):
         else:
             return {'error': f'Invalid pipeline: {pipeline}'}, 400
 
-        # Mark submission completed only when ALL enabled pipelines finish for ALL documents
+        # Do not overwrite a failed submission back to completed
+        submission.refresh_from_db(fields=['status'])
+        if submission.status == 'failed':
+            return {'status': 'saved_after_failure', 'pipeline': pipeline}, 200
+
         total_docs = submission.documents.count()
         qs = submission.document_results.all()
         if submission.run_plagiarism:
@@ -160,7 +166,6 @@ class ResultListView(APIView):
     def get(self, request, pk):
         ws = get_object_or_404(Workspace, pk=pk, user=request.user)
 
-        # Get the latest submission for this workspace
         submission = (
             Submission.objects
             .filter(workspace=ws)
@@ -179,14 +184,33 @@ class ResultListView(APIView):
             )
 
         if submission.status in ('pending', 'processing'):
+            total_docs = submission.documents.count()
+            all_res = submission.document_results.all()
             return Response(
-                {'status': submission.status, 'message': 'Analysis in progress…'},
+                {
+                    'submission_id':  submission.id,
+                    'status':         submission.status,
+                    'message':        'Analysis in progress…',
+                    'total_docs':     total_docs,
+                    'run_plagiarism': submission.run_plagiarism,
+                    'run_ai':         submission.run_ai,
+                    'plagiarism_done': all_res.filter(plagiarism_done=True).count(),
+                    'ai_done':         all_res.filter(ai_done=True).count(),
+                },
                 status=status.HTTP_202_ACCEPTED
             )
 
         doc_results = submission.document_results.prefetch_related(
             'matched_sources__source', 'document'
         ).all()
+
+        if submission.status == 'failed':
+            return Response({
+                'submission_id':    submission.id,
+                'status':           'failed',
+                'error':            'One or more analysis services failed. Please try again.',
+                'document_results': DocumentResultSerializer(doc_results, many=True).data,
+            })
 
         if not doc_results.exists():
             return Response(

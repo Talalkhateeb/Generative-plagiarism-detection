@@ -1,8 +1,7 @@
-import React, { useState, useEffect, useRef } from 'react'
+import React, { useState, useEffect, useRef, useMemo } from 'react'
 import { useParams, useNavigate, useLocation } from 'react-router-dom'
 import {
-  ChevronLeft, Send, AlertTriangle, CheckCircle,
-  FileText, ChevronDown, ChevronUp, Download
+  ChevronLeft, Send, CheckCircle, FileText, Download, RotateCcw
 } from 'lucide-react'
 import { Card, Badge, Button, FileRow, DropZone, Alert } from '@/app/components/ui'
 import { useWorkspaces } from '@/app/context/WorkspaceContext'
@@ -10,52 +9,72 @@ import type { Source, Document, DocumentResult, Submission } from '@/types'
 import { workspacesAPI } from '@/services/api'
 
 const ALLOWED_EXTS = ['pdf', 'docx', 'doc', 'txt']
-const STEPS = [
-  'Validating files…',
-  'Checking plan limits…',
-  'Sending to AI Model…',
-  'Analyzing documents…',
-  'Calculating scores…',
+
+type LayerFilter = 'all' | 'plag' | 'ai' | 'both'
+
+interface ProgressInfo {
+  status: string
+  total_docs: number
+  run_plagiarism: boolean
+  run_ai: boolean
+  plagiarism_done: number
+  ai_done: number
+}
+
+const HL_PLAG_BG = 'rgba(251, 191, 36, 0.28)'
+const HL_AI_BG   = 'rgba(16, 185, 129, 0.24)'
+const HL_BOTH_BG = 'rgba(163, 204, 46, 0.34)'
+
+const SOURCE_BAR_COLORS = [
+  '#d97706', // amber
+  '#ea580c', // orange
+  '#0284c7', // sky
+  '#d946ef', // magenta
+  '#22c55e', // green
+  '#6366f1', // indigo
 ]
 
 function scoreColor(score: number) {
-  if (score >= 30) return 'text-red-400'
-  if (score >= 15) return 'text-orange-400'
-  if (score >= 5)  return 'text-yellow-400'
-  return 'text-emerald-400'
+  if (score >= 50) return 'text-rose-500'
+  if (score >= 25) return 'text-amber-500'
+  return 'text-emerald-500'
 }
 
-function scoreBadgeVariant(score: number): 'danger' | 'warning' | 'success' {
-  if (score >= 30) return 'danger'
-  if (score >= 15) return 'warning'
-  return 'success'
+const wsBadgeVariant = (status: string): 'default' | 'success' | 'warning' | 'danger' => {
+  if (status === 'analyzed') return 'success'
+  if (status === 'failed') return 'danger'
+  if (status === 'pending' || status === 'processing') return 'warning'
+  return 'default'
 }
 
-function aiBadgeVariant(score: number): 'danger' | 'warning' | 'success' {
-  if (score >= 60) return 'danger'
-  if (score >= 30) return 'warning'
-  return 'success'
+const formatElapsed = (sec: number) => {
+  const m = Math.floor(sec / 60)
+  const s = sec % 60
+  return m > 0 ? `${m}m ${s.toString().padStart(2, '0')}s` : `${s}s`
 }
 
 // ── Helpers ────────────────────────────────────────────────────────────────────
-// File-level AI score = word-weighted mean of paragraph probabilities (0-100)
 const aiScore = (r: DocumentResult) => {
   const segs = r.ai_segments ?? []
   const w = segs.reduce((a, s) => a + (s.words || 1), 0)
   return w ? Math.round(segs.reduce((a, s) => a + s.ai_probability * (s.words || 1), 0) / w) : 0
 }
+
 const segHit = (s: any, t: number) => !!s.highlight && (s.match_percentage ?? 100) >= t
-const plagSegs = (r: DocumentResult, t = 0) => (r.highlighted_segments ?? []).filter((s: any) => segHit(s, t))
+
+const plagSegs = (r: DocumentResult, t = 0) =>
+  ((r.highlighted_segments ?? []) as any[]).filter(s => segHit(s, t))
+
 const hasPerSegMatch = (r: DocumentResult) =>
   ((r.highlighted_segments ?? []) as any[]).some(s => s.match_percentage != null)
-// Live file-level plagiarism score based on current slider threshold
+
 const plagScoreAt = (r: DocumentResult, t: number) => {
   const segs = (r.highlighted_segments ?? []) as any[]
   if (!segs.length || !hasPerSegMatch(r)) return r.plagiarism_score ?? 0
   const hits = segs.filter(s => segHit(s, t)).length
   return Math.round((hits / segs.length) * 1000) / 10
 }
-// Live per-source percentages based on current slider threshold
+
 const matchedSourcesAt = (r: DocumentResult, t: number) => {
   const segs = (r.highlighted_segments ?? []) as any[]
   if (!segs.length || !hasPerSegMatch(r)) return r.matched_sources ?? []
@@ -72,111 +91,83 @@ const matchedSourcesAt = (r: DocumentResult, t: number) => {
     }))
     .sort((a, b) => b.match - a.match)
 }
-const hasAiData = (r: DocumentResult) => (r.ai_segments ?? []).length > 0 || (r.ai_result !== null && r.ai_result !== undefined)
+
+const hasAiData = (r: DocumentResult) =>
+  (r.ai_segments ?? []).length > 0 || (r.ai_result !== null && r.ai_result !== undefined)
+
 const isSuspicious = (r: DocumentResult, aiT: number, plagT: number) =>
   (r.plagiarism_checked && plagSegs(r, plagT).length > 0) ||
   (hasAiData(r) && (r.ai_segments ?? []).some(sg => sg.ai_probability >= aiT))
 
-const SRC_COLORS = [
-  { bg: 'rgba(250,204,21,0.25)',  fg: '#eab308' },  // yellow
-  { bg: 'rgba(217,70,239,0.22)',  fg: '#d946ef' },  // magenta
-  { bg: 'rgba(34,211,238,0.22)',  fg: '#06b6d4' },  // cyan
-  { bg: 'rgba(251,146,60,0.25)',  fg: '#f97316' },  // orange
-  { bg: 'rgba(74,222,128,0.22)',  fg: '#22c55e' },  // green
-  { bg: 'rgba(96,165,250,0.25)',  fg: '#3b82f6' },  // blue
-]
+const normalizeText = (text: string) =>
+  text.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()
 
-// ── Threshold slider (0-100) ────────────────────────────────────────────────────
-function ThresholdSlider({ label, value, onChange, accent }:
-  { label: string; value: number; onChange: (n: number) => void; accent: string }) {
-  return (
-    <Card className="p-3">
-      <div className="flex items-center justify-between text-xs mb-1.5">
-        <span className="font-semibold">{label}</span>
-        <span className="font-mono font-bold">{value}%</span>
-      </div>
-      <input type="range" min={0} max={100} value={value}
-        onChange={e => onChange(Number(e.target.value))} className={`w-full ${accent}`} />
-      <div className="flex justify-between text-[10px] text-muted-foreground"><span>0</span><span>100</span></div>
-    </Card>
-  )
+const tokenize = (text: string) =>
+  normalizeText(text).split(' ').filter(Boolean)
+
+interface UnifiedSentence {
+  text: string
+  matchPercentage: number | null
+  hasPlagHighlight: boolean
+  source: string | null
+  aiProbability: number | null
 }
 
-// ── Collapsible row: "D1 ▼ : score" ─────────────────────────────────────────────
-function DocRow({ name, badge, children }: { name: string; badge: React.ReactNode; children: React.ReactNode }) {
-  const [open, setOpen] = useState(false)
-  return (
-    <Card className="overflow-hidden">
-      <button className="w-full flex items-center justify-between p-3 hover:bg-secondary/40 transition-colors text-left"
-        onClick={() => setOpen(p => !p)}>
-        <div className="flex items-center gap-2 min-w-0">
-          {open ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
-          <FileText size={15} className="text-muted-foreground flex-shrink-0" />
-          <span className="text-sm font-medium truncate">{name}</span>
-        </div>
-        <div className="flex-shrink-0 ml-3">{badge}</div>
-      </button>
-      {open && <div className="border-t border-border p-4">{children}</div>}
-    </Card>
-  )
-}
+function buildUnifiedSentences(result: DocumentResult): UnifiedSentence[] {
+  const plagList = (result.highlighted_segments ?? []) as any[]
+  const aiList   = result.ai_segments ?? []
 
-// ── Plagiarism: all paragraphs, matched ones coloured per source + legend ───────
-function PlagDocRow({ result, threshold }: { result: DocumentResult; threshold: number }) {
-  const segs = (result.highlighted_segments ?? []) as any[]
-  const liveScore = plagScoreAt(result, threshold)
-  const sourceStats = matchedSourcesAt(result, threshold)
-  const sources = sourceStats.map(ms => ms.source)
-  const color = (src?: string) => SRC_COLORS[Math.max(0, sources.indexOf(src ?? '')) % SRC_COLORS.length]
-  return (
-    <DocRow name={result.document_name}
-      badge={<Badge variant={scoreBadgeVariant(liveScore)}>{liveScore}%</Badge>}>
-      <div className="space-y-2 max-h-96 overflow-y-auto">
-        {segs.map((s, i) => (
-          <p key={i} className="text-sm leading-6 rounded-md px-3 py-2"
-            style={segHit(s, threshold) ? { backgroundColor: color(s.source).bg } : undefined}>
-            <span className="text-xs font-mono text-muted-foreground mr-2">P{i + 1}</span>
-            {segHit(s, threshold) && s.match_percentage != null && (
-              <span className="text-xs font-mono font-bold mr-2" style={{ color: color(s.source).fg }}>{s.match_percentage}%</span>
-            )}
-            {s.text}
-          </p>
-        ))}
-      </div>
-      <div className="mt-3 space-y-1">
-        {sourceStats.map((ms, i) => (
-          <div key={ms.source} className="flex items-center gap-2 text-xs">
-            <span className="w-3 h-3 rounded-sm" style={{ backgroundColor: SRC_COLORS[i % SRC_COLORS.length].fg }} />
-            <span className="font-semibold">Source{i + 1}</span>
-            <span className="text-muted-foreground truncate">= {ms.source}</span>
-            <span className="font-mono font-semibold ml-auto">{ms.match}%</span>
-          </div>
-        ))}
-      </div>
-    </DocRow>
-  )
-}
+  // AI-only submission: show the AI windows as continuous text
+  if (!result.plagiarism_checked && aiList.length > 0) {
+    return aiList.map(seg => ({
+      text: seg.text,
+      matchPercentage: null,
+      hasPlagHighlight: false,
+      source: null,
+      aiProbability: seg.ai_probability,
+    }))
+  }
 
-// ── AI: all paragraphs, those >= threshold highlighted ──────────────────────────
-function AiDocRow({ result, threshold }: { result: DocumentResult; threshold: number }) {
-  return (
-    <DocRow name={result.document_name}
-      badge={<Badge variant={aiBadgeVariant(aiScore(result))}>{aiScore(result)}%</Badge>}>
-      <div className="space-y-2 max-h-96 overflow-y-auto">
-        {(result.ai_segments ?? []).map((s, i) => {
-          const hit = s.ai_probability >= threshold
-          return (
-            <p key={i} className="text-sm leading-6 rounded-md px-3 py-2"
-              style={hit ? { backgroundColor: `rgba(34,197,94,${0.15 + (s.ai_probability / 100) * 0.35})` } : undefined}>
-              <span className="text-xs font-mono text-muted-foreground mr-2">P{i + 1}</span>
-              {hit && <span className="text-xs font-mono font-bold text-emerald-500 mr-2">{s.ai_probability}% AI</span>}
-              {s.text}
-            </p>
-          )
-        })}
-      </div>
-    </DocRow>
-  )
+  const aiMeta = aiList.map(seg => ({
+    prob: seg.ai_probability,
+    norm: normalizeText(seg.text),
+    words: new Set(tokenize(seg.text)),
+  }))
+
+  return plagList.map(seg => {
+    const sNorm  = normalizeText(seg.text || '')
+    const sWords = tokenize(seg.text || '')
+
+    let matchedAiProb: number | null = null
+    if (aiMeta.length > 0 && sNorm.length > 0) {
+      let bestProb = -1
+      for (const ai of aiMeta) {
+        if (!ai.norm) continue
+        if (ai.norm.includes(sNorm) || sNorm.includes(ai.norm)) {
+          if (ai.prob > bestProb) bestProb = ai.prob
+          continue
+        }
+        if (sWords.length >= 4) {
+          let hits = 0
+          for (const w of sWords) {
+            if (ai.words.has(w)) hits++
+          }
+          if (hits / sWords.length >= 0.7 && ai.prob > bestProb) {
+            bestProb = ai.prob
+          }
+        }
+      }
+      if (bestProb >= 0) matchedAiProb = bestProb
+    }
+
+    return {
+      text: seg.text,
+      matchPercentage: seg.match_percentage ?? null,
+      hasPlagHighlight: !!seg.highlight,
+      source: seg.source ?? null,
+      aiProbability: matchedAiProb,
+    }
+  })
 }
 
 // ── Main page ──────────────────────────────────────────────────────────────────
@@ -186,23 +177,31 @@ export default function WorkspaceDetailPage() {
   const location = useLocation()
   const { workspaces, setWorkspaces } = useWorkspaces()
 
-  const [sources,     setSources]     = useState<Source[]>([])
-  const [documents,   setDocuments]   = useState<Document[]>([])
-  const [submissions, setSubmissions] = useState<Submission[]>([])
-  const [step,        setStep]        = useState(-1)
-  const [results,     setResults]     = useState<DocumentResult[] | null>(null)
-  const [warning,     setWarning]     = useState('')
-  const [downloading, setDownloading] = useState(false)
-  const [isPolling,   setIsPolling]   = useState(false)
+  const [sources,      setSources]      = useState<Source[]>([])
+  const [documents,    setDocuments]    = useState<Document[]>([])
+  const [submissions,  setSubmissions]  = useState<Submission[]>([])
+  const [submitting,   setSubmitting]   = useState(false)
+  const [results,      setResults]      = useState<DocumentResult[] | null>(null)
+  const [warning,      setWarning]      = useState('')
+  const [downloading,  setDownloading]  = useState(false)
+  const [isPolling,    setIsPolling]    = useState(false)
+  const [pollTimedOut, setPollTimedOut] = useState(false)
+  const [progress,     setProgress]     = useState<ProgressInfo | null>(null)
+  const [elapsedSec,   setElapsedSec]   = useState(0)
   const pollTimerRef = useRef<number | null>(null)
   const mountedRef   = useRef(true)
-  const [wsName,      setWsName]      = useState(location.state?.workspace?.name ?? '')
-  const [wsStatus,    setWsStatus]    = useState(location.state?.workspace?.status ?? 'draft')
-  const [loading,     setLoading]     = useState(true)
-  const [runPlag,     setRunPlag]     = useState(true)
-  const [runAi,       setRunAi]       = useState(false)
-  const [aiThreshold, setAiThreshold] = useState(50)
+  const [wsName,       setWsName]       = useState(location.state?.workspace?.name ?? '')
+  const [wsStatus,     setWsStatus]     = useState(location.state?.workspace?.status ?? 'draft')
+  const [loading,      setLoading]      = useState(true)
+  const [runPlag,      setRunPlag]      = useState(true)
+  const [runAi,        setRunAi]        = useState(false)
+
+  // Results viewer state
+  const [activeDocId,   setActiveDocId]   = useState<number | null>(null)
+  const [aiThreshold,   setAiThreshold]   = useState(50)
   const [plagThreshold, setPlagThreshold] = useState(50)
+  const [layerFilter,   setLayerFilter]   = useState<LayerFilter>('all')
+  const [focusedSource, setFocusedSource] = useState<string | null>(null)
 
   useEffect(() => {
     mountedRef.current = true
@@ -212,16 +211,23 @@ export default function WorkspaceDetailPage() {
     }
   }, [])
 
+  useEffect(() => {
+    if (!isPolling) {
+      setElapsedSec(0)
+      return
+    }
+    const timer = window.setInterval(() => setElapsedSec(s => s + 1), 1000)
+    return () => window.clearInterval(timer)
+  }, [isPolling])
+
   const wsId = Number(id)
 
   useEffect(() => {
-    // Guard against NaN
     if (!id || id === 'undefined' || isNaN(wsId)) {
       setLoading(false)
       return
     }
 
-    // If came from Create Workspace — data is in location.state, no need to fetch
     const navWs = location.state?.workspace
     if (navWs && Number(navWs.id) === wsId) {
       setWsName(navWs.name ?? '')
@@ -233,7 +239,6 @@ export default function WorkspaceDetailPage() {
       return
     }
 
-    // Fetch from API
     setLoading(true)
     workspacesAPI.get(wsId)
       .then(res => {
@@ -245,19 +250,76 @@ export default function WorkspaceDetailPage() {
         setSubmissions(data.submissions ?? [])
       })
       .catch(() => {
-        // Fallback to context data
         const ws = workspaces.find(w => w.id === wsId)
         if (ws) { setWsName(ws.name); setWsStatus(ws.status ?? 'draft') }
       })
       .finally(() => setLoading(false))
   }, [wsId])
 
-  // Auto-load last completed result on page entry
+  // Resume polling if the latest submission is running; otherwise reflect its real status
   useEffect(() => {
-    if (loading || wsId === 0 || results) return
-    const lastCompleted = submissions.find((s: any) => s.status === 'completed' && s.document_results?.length > 0)
-    if (lastCompleted) setResults(lastCompleted.document_results)
+    if (loading || wsId === 0 || results || isPolling) return
+    const latest = submissions[0]
+    if (!latest) return
+    if (latest.status === 'pending' || latest.status === 'processing') {
+      pollForResults()
+      return
+    }
+    if (latest.status === 'failed') {
+      setWsStatus('failed')
+      setWarning('The last analysis failed. You can view previous completed runs below or submit again.')
+      return
+    }
+    if (latest.status === 'completed' && latest.document_results?.length > 0) {
+      setResults(latest.document_results)
+    }
   }, [loading, submissions.length])
+
+  useEffect(() => {
+    if (!results?.length) {
+      setActiveDocId(null)
+      setFocusedSource(null)
+      return
+    }
+    if (!results.some(r => r.document_id === activeDocId)) {
+      setActiveDocId(results[0].document_id)
+      setFocusedSource(null)
+    }
+  }, [results])
+
+  const activeDoc = useMemo(
+    () => (results?.length ? results.find(r => r.document_id === activeDocId) ?? results[0] : null),
+    [results, activeDocId]
+  )
+
+  const unifiedSentences = useMemo(
+    () => (activeDoc ? buildUnifiedSentences(activeDoc) : []),
+    [activeDoc]
+  )
+
+  const activeDocPlagScore = useMemo(
+    () => (activeDoc && activeDoc.plagiarism_checked ? plagScoreAt(activeDoc, plagThreshold) : null),
+    [activeDoc, plagThreshold]
+  )
+
+  const activeDocAiScore = useMemo(
+    () => (activeDoc && hasAiData(activeDoc) ? aiScore(activeDoc) : null),
+    [activeDoc]
+  )
+
+  const activeDocSources = useMemo(
+    () => (activeDoc && activeDoc.plagiarism_checked ? matchedSourcesAt(activeDoc, plagThreshold) : []),
+    [activeDoc, plagThreshold]
+  )
+
+  const overlapCount = useMemo(() => {
+    if (!activeDoc || !activeDoc.plagiarism_checked || !hasAiData(activeDoc)) return 0
+    return unifiedSentences.filter(s => {
+      const p = s.hasPlagHighlight && (s.matchPercentage ?? 100) >= plagThreshold
+      const a = s.aiProbability !== null && s.aiProbability >= aiThreshold
+      return p && a
+    }).length
+  }, [activeDoc, unifiedSentences, plagThreshold, aiThreshold])
 
   // Redirect if no valid id
   if (!id || id === 'undefined' || isNaN(wsId)) return (
@@ -305,7 +367,7 @@ export default function WorkspaceDetailPage() {
   }
 
   const canSubmit = (runPlag || runAi) && documents.length >= 1
-                    && (!runPlag || sources.length >= 2) && step < 0
+                    && (!runPlag || sources.length >= 2) && !submitting && !isPolling
 
   const setupMessage = () => {
     const missing: string[] = []
@@ -315,23 +377,25 @@ export default function WorkspaceDetailPage() {
     return `Add ${missing.join(' and ')}`
   }
 
-  // Polling function for result retrieval
+  // Polling function with real progress tracking (~10 min max)
   const pollForResults = async () => {
     if (pollTimerRef.current !== null) {
       window.clearTimeout(pollTimerRef.current)
       pollTimerRef.current = null
     }
     let attempts = 0
-    const maxAttempts = 120
-    const pollInterval = 2000
+    const maxAttempts = 220 // 2s for first min, then 3s
 
     const scheduleNext = () => {
       if (!mountedRef.current) return
-      if (++attempts < maxAttempts) {
-        pollTimerRef.current = window.setTimeout(poll, pollInterval)
+      attempts += 1
+      if (attempts < maxAttempts) {
+        const delay = attempts < 30 ? 2000 : 3000
+        pollTimerRef.current = window.setTimeout(poll, delay)
       } else {
         setIsPolling(false)
-        setWarning('Analysis is taking longer than expected. Check back later.')
+        setPollTimedOut(true)
+        setWarning('Analysis is taking longer than expected. Click "Check again" in a moment.')
       }
     }
 
@@ -341,16 +405,32 @@ export default function WorkspaceDetailPage() {
         const res = await workspacesAPI.results(wsId)
         if (!mountedRef.current) return
         if (res.status === 202 || res.data?.status === 'pending' || res.data?.status === 'processing') {
+          if (res.data?.total_docs != null) {
+            setProgress({
+              status: res.data.status,
+              total_docs: res.data.total_docs,
+              run_plagiarism: !!res.data.run_plagiarism,
+              run_ai: !!res.data.run_ai,
+              plagiarism_done: res.data.plagiarism_done ?? 0,
+              ai_done: res.data.ai_done ?? 0,
+            })
+            setWsStatus(res.data.status)
+          }
           scheduleNext()
           return
         }
         if (res.data?.status === 'failed') {
           setIsPolling(false)
-          setWarning('Analysis failed. Please try again.')
+          setProgress(null)
+          setWsStatus('failed')
+          setWorkspaces(prev => prev.map(w => w.id === wsId ? { ...w, status: 'failed' } : w))
+          setWarning(res.data?.error || 'Analysis failed. Please try again.')
           return
         }
         if (Array.isArray(res.data?.document_results) && res.data.document_results.length > 0) {
           setIsPolling(false)
+          setPollTimedOut(false)
+          setProgress(null)
           setResults(res.data.document_results)
           setSubmissions(p => [
             {
@@ -361,7 +441,7 @@ export default function WorkspaceDetailPage() {
               documents,
               document_results: res.data.document_results,
             },
-            ...p,
+            ...p.filter(s => s.id !== res.data.submission_id),
           ])
           setWsStatus('analyzed')
           setWorkspaces(prev => prev.map(w =>
@@ -379,11 +459,13 @@ export default function WorkspaceDetailPage() {
           return
         }
         setIsPolling(false)
+        setProgress(null)
         setWarning(err.response?.data?.error || 'Failed to retrieve results. Please try again.')
       }
     }
 
     setWarning('')
+    setPollTimedOut(false)
     setIsPolling(true)
     poll()
   }
@@ -394,20 +476,17 @@ export default function WorkspaceDetailPage() {
       return
     }
 
-    setWarning(''); setStep(0)
+    setWarning('')
+    setPollTimedOut(false)
+    setSubmitting(true)
     try {
-      setStep(0); await new Promise(r => setTimeout(r, 600))
-      setStep(1); await new Promise(r => setTimeout(r, 600))
-      setStep(2)
       const sourceIds   = sources.map(s => Number(s.id))
       const documentIds = documents.map(d => Number(d.id))
       const res = await workspacesAPI.submit(wsId, sourceIds, documentIds, runPlag, runAi)
       const submission: Submission = res.data
-      setStep(3); await new Promise(r => setTimeout(r, 600))
-      setStep(4); await new Promise(r => setTimeout(r, 600))
+      setSubmitting(false)
 
       if (submission.document_results?.length > 0) {
-        setStep(-1)
         setResults(submission.document_results)
         setSubmissions(p => [submission, ...p])
         setWsStatus('analyzed')
@@ -417,11 +496,22 @@ export default function WorkspaceDetailPage() {
             : w
         ))
       } else {
-        setStep(-1)
+        setWsStatus('pending')
+        setWorkspaces(prev => prev.map(w =>
+          w.id === wsId ? { ...w, status: 'pending' } : w
+        ))
+        setProgress({
+          status: 'pending',
+          total_docs: documentIds.length,
+          run_plagiarism: runPlag,
+          run_ai: runAi,
+          plagiarism_done: 0,
+          ai_done: 0,
+        })
         pollForResults()
       }
     } catch (err: any) {
-      setStep(-1)
+      setSubmitting(false)
       setWarning(err.response?.data?.error || err.response?.data?.detail || 'Submission failed. Please try again.')
     }
   }
@@ -447,7 +537,6 @@ export default function WorkspaceDetailPage() {
       }
       const gap = (n = 5) => { y += n }
 
-      // Header
       doc.setFillColor(15, 23, 42)
       doc.rect(0, 0, pageW, 30, 'F')
       doc.setFontSize(18); doc.setFont('helvetica', 'bold'); doc.setTextColor('#ffffff')
@@ -461,7 +550,6 @@ export default function WorkspaceDetailPage() {
 
       doc.setDrawColor(200, 200, 200); doc.line(15, y, pageW - 15, y); gap(8)
 
-      // Suspicious files only, ranked by worst score
       const sus = results
         .filter(r => isSuspicious(r, aiThreshold, plagThreshold))
         .sort((x, y) => Math.max(plagScoreAt(y, plagThreshold), aiScore(y)) - Math.max(plagScoreAt(x, plagThreshold), aiScore(x)))
@@ -469,7 +557,7 @@ export default function WorkspaceDetailPage() {
       sus.forEach((r, idx) => {
         addLine(`${idx + 1}. ${r.document_name}`, 13, true)
         gap(2)
-        if (hasAiData(r)) { addLine(`AI score: ${aiScore(r)}%`, 11, true, '#7c3aed'); gap(2) }
+        if (hasAiData(r)) { addLine(`AI score: ${aiScore(r)}%`, 11, true, '#059669'); gap(2) }
         if (r.plagiarism_checked) {
           const liveSources = matchedSourcesAt(r, plagThreshold)
           addLine(`Plagiarism score: ${plagScoreAt(r, plagThreshold)}%`, 11, true, '#d97706'); gap(2)
@@ -487,40 +575,98 @@ export default function WorkspaceDetailPage() {
       doc.setFontSize(9); doc.setTextColor('#aaaaaa')
       doc.text('Generated by GPDetect — Academic Integrity Platform', 15, y)
       doc.save(`GPDetect-report-${wsName}.pdf`)
-    } catch (e) {
+    } catch {
       setWarning('PDF generation failed. Run: npm install jspdf')
     }
     setDownloading(false)
   }
 
-  const plagResults = results ? results.filter(r => r.plagiarism_checked) : []
-  const anyAi = !!results?.some(hasAiData)
-  const anyPlag = !!results?.some(r => r.plagiarism_checked)
-  const plagList = results
-    ? results
-        .filter(r => r.plagiarism_checked && plagSegs(r, plagThreshold).length > 0)
-        .sort((x, y) => plagScoreAt(y, plagThreshold) - plagScoreAt(x, plagThreshold))
-    : []
-  const aiList = results ? results.filter(r => hasAiData(r) && (r.ai_segments ?? []).some(sg => sg.ai_probability >= aiThreshold)).sort((x, y) => aiScore(y) - aiScore(x)) : []
-  const worstScore = plagResults.length ? Math.max(...plagResults.map(r => plagScoreAt(r, plagThreshold))) : null
+  const resetFilters = () => {
+    setPlagThreshold(50)
+    setAiThreshold(50)
+    setLayerFilter('all')
+    setFocusedSource(null)
+  }
+
+  const anyAi            = !!results?.some(hasAiData)
+  const anyPlag          = !!results?.some(r => r.plagiarism_checked)
+  const showPlagControls = !!activeDoc?.plagiarism_checked
+  const showAiControls   = !!(activeDoc && hasAiData(activeDoc))
+
+  const getHighlightStyle = (s: UnifiedSentence): React.CSSProperties | undefined => {
+    const isPlag =
+      showPlagControls &&
+      s.hasPlagHighlight &&
+      (s.matchPercentage ?? 100) >= plagThreshold &&
+      (focusedSource === null || s.source === focusedSource)
+
+    const isAi =
+      showAiControls &&
+      s.aiProbability !== null &&
+      s.aiProbability >= aiThreshold &&
+      focusedSource === null
+
+    let showP = isPlag
+    let showA = isAi
+
+    if (layerFilter === 'plag') showA = false
+    else if (layerFilter === 'ai') showP = false
+    else if (layerFilter === 'both') {
+      const both = isPlag && isAi
+      showP = both
+      showA = both
+    }
+
+    if (showP && showA) return { backgroundColor: HL_BOTH_BG, borderRadius: 3, padding: '1px 0' }
+    if (showP)          return { backgroundColor: HL_PLAG_BG, borderRadius: 3, padding: '1px 0' }
+    if (showA)          return { backgroundColor: HL_AI_BG,   borderRadius: 3, padding: '1px 0' }
+    return undefined
+  }
+
+  const buildTooltip = (s: UnifiedSentence) => {
+    const parts: string[] = []
+    if (s.matchPercentage !== null) {
+      parts.push(`Plagiarism: ${s.matchPercentage}%${s.source ? ` (${s.source})` : ''}`)
+    }
+    if (s.aiProbability !== null) {
+      parts.push(`AI: ${s.aiProbability}%`)
+    }
+    return parts.join(' · ') || undefined
+  }
 
   return (
     <div className="space-y-5 animate-fade-in">
       {/* Header */}
-      <div className="flex items-center gap-3 flex-wrap">
-        <button onClick={() => navigate('/workspaces')}
-          className="text-xs flex items-center gap-1 text-muted-foreground hover:text-foreground">
-          <ChevronLeft size={14} /> Workspaces
-        </button>
-        <div className="w-px h-4 bg-border" />
-        <h2 className="text-lg font-bold">{wsName || 'Workspace'}</h2>
-        <Badge variant={wsStatus === 'analyzed' ? 'success' : wsStatus === 'pending' ? 'warning' : 'default'}>
-          {wsStatus}
-        </Badge>
+      <div className="flex items-center justify-between gap-3 flex-wrap">
+        <div className="flex items-center gap-3 flex-wrap">
+          <button onClick={() => navigate('/workspaces')}
+            className="text-xs flex items-center gap-1 text-muted-foreground hover:text-foreground">
+            <ChevronLeft size={14} /> Workspaces
+          </button>
+          <div className="w-px h-4 bg-border" />
+          <h2 className="text-lg font-bold">{wsName || 'Workspace'}</h2>
+          <Badge variant={wsBadgeVariant(wsStatus)}>
+            {wsStatus === 'processing' ? 'Processing…' : wsStatus}
+          </Badge>
+        </div>
+
+        {results && (
+          <div className="flex items-center gap-2">
+            <Button variant="outline" size="sm" onClick={resetFilters}>
+              <RotateCcw size={13} /> Reset sliders
+            </Button>
+            <Button variant="outline" size="sm" onClick={handleDownload} disabled={downloading}>
+              <Download size={13} /> {downloading ? 'Generating PDF…' : 'Export PDF'}
+            </Button>
+            <Button variant="outline" size="sm" onClick={() => setResults(null)}>
+              ← Back to Files
+            </Button>
+          </div>
+        )}
       </div>
 
       {/* Previous submissions */}
-      {submissions.length > 0 && !results && step < 0 && (
+      {submissions.length > 0 && !results && !submitting && !isPolling && (
         <Card className="p-4">
           <h3 className="font-semibold text-sm mb-3">Previous Submissions</h3>
           <div className="space-y-2">
@@ -537,10 +683,21 @@ export default function WorkspaceDetailPage() {
                   </div>
                   <div className="flex items-center gap-3">
                     {worst !== null && (
-                      <span className={`text-sm font-bold font-mono ${scoreColor(worst)}`}>↑{worst}%</span>
+                      <div className="text-right">
+                        <span className={`text-sm font-bold font-mono ${scoreColor(worst)}`}>↑{worst}%</span>
+                        <span className="text-[10px] text-muted-foreground ml-1">at 50%</span>
+                      </div>
                     )}
                     {sub.document_results?.length > 0 && (
-                      <Button size="sm" variant="outline" onClick={() => setResults(sub.document_results)}>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={() => {
+                          setWarning('')
+                          setPollTimedOut(false)
+                          setResults(sub.document_results)
+                        }}
+                      >
                         View Results
                       </Button>
                     )}
@@ -552,92 +709,345 @@ export default function WorkspaceDetailPage() {
         </Card>
       )}
 
-      {/* Results view */}
-      {results && (
+      {/* Results view — Unified Document Reader */}
+      {results && activeDoc && (
         <div className="space-y-4">
-          <Card className="p-4">
-            <div className="flex items-center justify-between flex-wrap gap-3">
-              <div className="flex items-center gap-3">
-                <CheckCircle size={18} className="text-emerald-400" />
-                <div>
-                  <p className="font-semibold">Analysis Complete</p>
-                  <p className="text-xs text-muted-foreground">
-                    {results.length} document{results.length !== 1 ? 's' : ''} analysed
-                    {worstScore !== null && (
-                      <>
-                        {' '}· highest plagiarism:{' '}
-                        <span className={`font-bold font-mono ${scoreColor(worstScore)}`}>{worstScore}%</span>
-                      </>
-                    )}
-                  </p>
+          {/* Document Tabs + Inline Summary */}
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-1 p-1 bg-secondary rounded-lg overflow-x-auto max-w-full">
+              {results.map(doc => {
+                const active = doc.document_id === activeDoc.document_id
+                return (
+                  <button
+                    key={doc.document_id}
+                    type="button"
+                    onClick={() => { setActiveDocId(doc.document_id); setFocusedSource(null) }}
+                    className={`inline-flex items-center gap-2 px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                      active
+                        ? 'bg-card text-foreground shadow-sm'
+                        : 'text-muted-foreground hover:text-foreground'
+                    }`}
+                  >
+                    <FileText size={13} />
+                    <span className="max-w-[240px] truncate">{doc.document_name}</span>
+                  </button>
+                )
+              })}
+            </div>
+
+            <div className="flex items-center gap-2 text-xs text-muted-foreground whitespace-nowrap">
+              <CheckCircle size={14} className="text-emerald-500" />
+              <span>{results.length} document{results.length !== 1 ? 's' : ''}</span>
+              {activeDocPlagScore !== null && (
+                <>
+                  <span>·</span>
+                  <span>
+                    <strong className="font-mono text-amber-500">{activeDocPlagScore}%</strong> plagiarism
+                  </span>
+                </>
+              )}
+              {activeDocAiScore !== null && (
+                <>
+                  <span>·</span>
+                  <span>
+                    <strong className="font-mono text-emerald-500">{activeDocAiScore}%</strong> AI
+                  </span>
+                </>
+              )}
+            </div>
+          </div>
+
+          {/* Sticky Dual Sliders + Layer Legend */}
+          <Card className="sticky top-0 z-10 px-5 py-4 space-y-3.5">
+            <div className={`grid gap-5 md:gap-8 ${anyPlag && anyAi ? 'md:grid-cols-2' : 'grid-cols-1'}`}>
+              {anyPlag && (
+                <div className="space-y-2">
+                  <div className="flex items-baseline justify-between gap-2">
+                    <label htmlFor="plag-slider" className="text-xs font-semibold">
+                      Plagiarism threshold
+                    </label>
+                    <span className="font-mono font-bold text-sm text-amber-500">
+                      {plagThreshold}%
+                    </span>
+                  </div>
+                  <input
+                    id="plag-slider"
+                    type="range"
+                    min={0}
+                    max={100}
+                    value={plagThreshold}
+                    onChange={e => setPlagThreshold(Number(e.target.value))}
+                    className="w-full accent-amber-500 cursor-pointer"
+                  />
                 </div>
+              )}
+
+              {anyAi && (
+                <div className="space-y-2">
+                  <div className="flex items-baseline justify-between gap-2">
+                    <label htmlFor="ai-slider" className="text-xs font-semibold">
+                      AI detection threshold
+                    </label>
+                    <span className="font-mono font-bold text-sm text-emerald-500">
+                      {aiThreshold}%
+                    </span>
+                  </div>
+                  <input
+                    id="ai-slider"
+                    type="range"
+                    min={0}
+                    max={100}
+                    value={aiThreshold}
+                    onChange={e => setAiThreshold(Number(e.target.value))}
+                    className="w-full accent-emerald-500 cursor-pointer"
+                  />
+                </div>
+              )}
+            </div>
+
+            {/* Color Key + Layer Filter */}
+            <div className="pt-3 border-t border-border flex flex-wrap items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center gap-4 text-xs text-muted-foreground">
+                {showPlagControls && (
+                  <span className="inline-flex items-center gap-2">
+                    <span
+                      className="w-4 h-3 rounded-[2px] inline-block border border-amber-400/50"
+                      style={{ backgroundColor: HL_PLAG_BG }}
+                    />
+                    Plagiarism
+                  </span>
+                )}
+                {showAiControls && (
+                  <span className="inline-flex items-center gap-2">
+                    <span
+                      className="w-4 h-3 rounded-[2px] inline-block border border-emerald-400/50"
+                      style={{ backgroundColor: HL_AI_BG }}
+                    />
+                    AI-generated
+                  </span>
+                )}
+                {showPlagControls && showAiControls && (
+                  <span className="inline-flex items-center gap-2">
+                    <span
+                      className="w-4 h-3 rounded-[2px] inline-block border border-lime-500/50"
+                      style={{ backgroundColor: HL_BOTH_BG }}
+                    />
+                    Both overlapping ({overlapCount})
+                  </span>
+                )}
               </div>
-              <div className="flex gap-2">
-                <Button variant="outline" size="sm" onClick={handleDownload} disabled={downloading}>
-                  <Download size={13} /> {downloading ? 'Generating PDF…' : 'Download PDF'}
-                </Button>
-                <Button variant="outline" size="sm" onClick={() => setResults(null)}>← Back to Files</Button>
-              </div>
+
+              {showPlagControls && showAiControls && (
+                <div className="flex items-center gap-1 bg-secondary p-0.5 rounded-lg">
+                  {([
+                    ['all',  'All layers'],
+                    ['plag', 'Plagiarism'],
+                    ['ai',   'AI'],
+                    ['both', 'Overlap'],
+                  ] as [LayerFilter, string][]).map(([value, label]) => (
+                    <button
+                      key={value}
+                      type="button"
+                      onClick={() => setLayerFilter(value)}
+                      className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                        layerFilter === value
+                          ? 'bg-card text-foreground shadow-sm'
+                          : 'text-muted-foreground hover:text-foreground'
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              )}
             </div>
           </Card>
-          {anyPlag && (
-            <div className="space-y-2">
-              <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wide px-1">
-                Plagiarism — {plagList.length} suspicious file{plagList.length !== 1 ? 's' : ''}
-              </p>
-              <ThresholdSlider label="Plagiarism threshold (paragraph match %)" value={plagThreshold}
-                onChange={setPlagThreshold} accent="accent-amber-500" />
-              {plagList.map(r => <PlagDocRow key={r.document_id} result={r} threshold={plagThreshold} />)}
+
+          {/* Whole Document Reader + Right Summary Rail */}
+          <div className="grid xl:grid-cols-[minmax(0,1fr)_310px] gap-5 items-start">
+            <Card className="px-6 sm:px-10 py-8 sm:py-10">
+              <div className="max-w-[68ch] mx-auto space-y-5">
+                <div className="pb-4 border-b border-border flex flex-wrap items-center justify-between gap-2">
+                  <h3 className="text-lg font-semibold truncate">{activeDoc.document_name}</h3>
+                  {focusedSource && (
+                    <span className="text-xs text-muted-foreground">
+                      Filtering source: <strong className="text-foreground">{focusedSource}</strong>
+                      <button
+                        type="button"
+                        onClick={() => setFocusedSource(null)}
+                        className="ml-2 text-primary hover:underline"
+                      >
+                        Clear
+                      </button>
+                    </span>
+                  )}
+                </div>
+
+                {unifiedSentences.length === 0 ? (
+                  <p className="text-sm text-muted-foreground py-8 text-center">
+                    No text segments available for this document.
+                  </p>
+                ) : (
+                  <p className="text-[15.5px] leading-[1.9] text-foreground whitespace-pre-wrap">
+                    {unifiedSentences.map((s, i) => (
+                      <span key={i}>
+                        <span
+                          title={buildTooltip(s)}
+                          style={getHighlightStyle(s)}
+                          className="transition-colors"
+                        >
+                          {s.text}
+                        </span>
+                        {i < unifiedSentences.length - 1 ? ' ' : ''}
+                      </span>
+                    ))}
+                  </p>
+                )}
+              </div>
+            </Card>
+
+            {/* Right Rail */}
+            <div className="space-y-4 xl:sticky xl:top-36">
+              <Card className="p-5 space-y-3">
+                <h4 className="text-sm font-semibold">Document Summary</h4>
+                <div className="grid grid-cols-2 gap-4">
+                  {showPlagControls && activeDocPlagScore !== null && (
+                    <div>
+                      <p className="text-xs text-muted-foreground">Plagiarism</p>
+                      <p className={`font-mono text-2xl font-bold mt-0.5 ${scoreColor(activeDocPlagScore)}`}>
+                        {activeDocPlagScore}%
+                      </p>
+                    </div>
+                  )}
+                  {showAiControls && activeDocAiScore !== null && (
+                    <div>
+                      <p className="text-xs text-muted-foreground">AI Likelihood</p>
+                      <p className="font-mono text-2xl font-bold mt-0.5 text-emerald-500">
+                        {activeDocAiScore}%
+                      </p>
+                    </div>
+                  )}
+                </div>
+              </Card>
+
+              {showPlagControls && (
+                <Card className="p-5 space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <h4 className="text-sm font-semibold">Matched Sources</h4>
+                    {focusedSource && (
+                      <button
+                        type="button"
+                        onClick={() => setFocusedSource(null)}
+                        className="text-xs text-primary hover:underline"
+                      >
+                        Show all
+                      </button>
+                    )}
+                  </div>
+
+                  {activeDocSources.length === 0 ? (
+                    <p className="text-xs text-muted-foreground py-1">
+                      No sentences meet the {plagThreshold}% plagiarism threshold. Lower the slider to inspect weaker matches.
+                    </p>
+                  ) : (
+                    <div className="space-y-2">
+                      {activeDocSources.map((ms, i) => {
+                        const isFocused = focusedSource === ms.source
+                        const barColor  = SOURCE_BAR_COLORS[i % SOURCE_BAR_COLORS.length]
+                        return (
+                          <button
+                            key={ms.source}
+                            type="button"
+                            onClick={() => setFocusedSource(cur => cur === ms.source ? null : ms.source)}
+                            className={`w-full text-left p-2.5 rounded-lg transition-colors ${
+                              isFocused
+                                ? 'bg-amber-500/10 ring-1 ring-amber-400/60'
+                                : 'hover:bg-secondary/60'
+                            }`}
+                          >
+                            <div className="flex items-center justify-between gap-2 text-xs">
+                              <span className="font-medium truncate">{ms.source}</span>
+                              <span className="font-mono font-semibold shrink-0">{ms.match}%</span>
+                            </div>
+                            <div className="mt-1.5 h-1.5 w-full rounded-full bg-secondary overflow-hidden">
+                              <div
+                                className="h-full rounded-full transition-all duration-150"
+                                style={{
+                                  width: `${Math.min(100, ms.match)}%`,
+                                  backgroundColor: barColor,
+                                }}
+                              />
+                            </div>
+                          </button>
+                        )
+                      })}
+                    </div>
+                  )}
+                </Card>
+              )}
             </div>
-          )}
-          {anyAi && (
-            <div className="space-y-2">
-              <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wide px-1">
-                AI detection — {aiList.length} suspicious file{aiList.length !== 1 ? 's' : ''}
-              </p>
-              <ThresholdSlider label="AI threshold (paragraph AI %)" value={aiThreshold}
-                onChange={setAiThreshold} accent="accent-emerald-500" />
-              {aiList.map(r => <AiDocRow key={r.document_id} result={r} threshold={aiThreshold} />)}
-            </div>
-          )}
+          </div>
         </div>
       )}
 
-      {/* Loading */}
-      {step >= 0 && (
+      {/* Real Progress Loading View */}
+      {(submitting || isPolling) && !results && (
         <Card className="p-10">
-          <div className="flex flex-col items-center gap-5 text-center">
-            <div className="w-14 h-14 rounded-full border-4 border-primary/20 border-t-primary animate-spin" />
-            <div>
-              <p className="font-semibold">{STEPS[step]}</p>
-              <p className="text-xs text-muted-foreground mt-1">Step {step + 1} of {STEPS.length}</p>
+          <div className="flex flex-col items-center gap-5 text-center max-w-md mx-auto">
+            <div className="w-12 h-12 rounded-full border-4 border-primary/20 border-t-primary animate-spin" />
+            <div className="space-y-1">
+              <p className="font-semibold">
+                {submitting
+                  ? 'Sending documents…'
+                  : progress?.status === 'pending'
+                  ? 'Queued for analysis…'
+                  : 'Analyzing documents…'}
+              </p>
+              <p className="text-xs text-muted-foreground">
+                {isPolling
+                  ? `Elapsed: ${formatElapsed(elapsedSec)} · You can leave or refresh this page and it will resume automatically.`
+                  : 'Preparing files for analysis.'}
+              </p>
             </div>
-            <div className="flex gap-2">
-              {STEPS.map((_, i) => (
-                <div key={i} className={`h-1.5 rounded-full transition-all duration-500 ${i <= step ? 'bg-primary w-10' : 'bg-secondary w-5'}`} />
-              ))}
-            </div>
-          </div>
-        </Card>
-      )}
-
-      {/* Analyzing (Polling) */}
-      {isPolling && step < 0 && !results && (
-        <Card className="p-10">
-          <div className="flex flex-col items-center gap-5 text-center">
-            <div className="w-14 h-14 rounded-full border-4 border-primary/20 border-t-primary animate-spin" />
-            <div>
-              <p className="font-semibold">Analyzing Documents…</p>
-              <p className="text-xs text-muted-foreground mt-1">This may take up to 4 minutes. Please don't close this window.</p>
-            </div>
+            {progress && (
+              <div className="w-full space-y-2 pt-2 border-t border-border text-xs">
+                {progress.run_plagiarism && (
+                  <div className="flex items-center justify-between">
+                    <span className="text-muted-foreground">Plagiarism check</span>
+                    <span className="font-mono font-semibold">
+                      {progress.plagiarism_done}/{progress.total_docs} docs
+                    </span>
+                  </div>
+                )}
+                {progress.run_ai && (
+                  <div className="flex items-center justify-between">
+                    <span className="text-muted-foreground">AI detection</span>
+                    <span className="font-mono font-semibold">
+                      {progress.ai_done}/{progress.total_docs} docs
+                    </span>
+                  </div>
+                )}
+              </div>
+            )}
           </div>
         </Card>
       )}
 
       {/* File upload + submit */}
-      {!results && step < 0 && !isPolling && (
+      {!results && !submitting && !isPolling && (
         <>
-          {warning && <Alert variant="warning">{warning}</Alert>}
+          {warning && (
+            <div className="flex items-center gap-3 flex-wrap">
+              <div className="flex-1 min-w-[240px]">
+                <Alert variant="warning">{warning}</Alert>
+              </div>
+              {pollTimedOut && (
+                <Button variant="outline" size="sm" onClick={pollForResults}>
+                  Check again
+                </Button>
+              )}
+            </div>
+          )}
           <div className="grid lg:grid-cols-2 gap-5">
             <Card className="p-5">
               <div className="flex items-center justify-between mb-1">
@@ -675,12 +1085,14 @@ export default function WorkspaceDetailPage() {
                 </p>
               </div>
               <div className="flex gap-4 text-sm">
-
+                <label className="flex items-center gap-2 cursor-pointer">
+                  <input type="checkbox" checked={runPlag} onChange={e => setRunPlag(e.target.checked)} /> Plagiarism check
+                </label>
                 <label className="flex items-center gap-2 cursor-pointer">
                   <input type="checkbox" checked={runAi} onChange={e => setRunAi(e.target.checked)} /> AI detection
                 </label>
               </div>
-              <Button onClick={handleSubmit} disabled={step >= 0} size="lg">
+              <Button onClick={handleSubmit} disabled={!canSubmit} size="lg">
                 <Send size={15} /> Submit for Analysis
               </Button>
             </div>
