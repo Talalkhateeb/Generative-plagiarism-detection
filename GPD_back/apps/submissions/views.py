@@ -92,3 +92,37 @@ class SubmissionHistoryView(generics.ListAPIView):
             'document_results__matched_sources__source',
             'document_results__document',
         ).order_by('-created_at')
+
+
+class SubmissionStatsView(APIView):
+    """GET /api/submissions/stats/ — accurate monthly usage and dashboard stats."""
+    permission_classes = [IsAuthenticated, IsActiveUser]
+
+    def get(self, request):
+        from django.db.models import Avg
+        from django.utils import timezone
+        from apps.results.models import DocumentResult
+
+        now = timezone.now()
+        user_subs = Submission.objects.filter(user=request.user)
+        checks_used = (
+            user_subs
+            .filter(created_at__year=now.year, created_at__month=now.month, run_plagiarism=True)
+            .exclude(status='failed')
+            .count()
+        )
+        plan = request.user.plan
+        plan_limit = plan.checks_per_month if plan else None
+        checks_remaining = plan.get_availability(request.user, 'plagiarism') if plan else None
+        avg_score = (
+            DocumentResult.objects
+            .filter(submission__user=request.user, submission__run_plagiarism=True)
+            .aggregate(avg=Avg('plagiarism_score'))['avg']
+        )
+        return Response({
+            'checks_used':      checks_used,
+            'plan_limit':       plan_limit,
+            'checks_remaining': checks_remaining,
+            'completed_checks': user_subs.filter(status='completed').count(),
+            'avg_score':        round(avg_score, 1) if avg_score is not None else None,
+        })

@@ -119,3 +119,18 @@ def delete_document(workspace_id: str, doc_id: str) -> None:
             ]
         ),
     )
+
+
+def delete_collection(workspace_id: str) -> None:
+    """Deletes an entire workspace/submission collection if it exists."""
+    client = get_client()
+    with _collection_lock:
+        collections = [c.name for c in client.get_collections().collections]
+        if workspace_id in collections:
+            client.delete_collection(collection_name=workspace_id)
+
+
+def list_collections() -> list[str]:
+    """Returns all existing Qdrant collection names."""
+    client = get_client()
+    return [c.name for c in client.get_collections().collections]

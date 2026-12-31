@@ -8,10 +8,15 @@ Each document has its own score and sorted matched sources.
 """
 import json
 import logging
+from datetime import timedelta
+from urllib.parse import urlsplit
 
+import requests
+from django.conf import settings
 from django.db import transaction
 from django.http import HttpResponse
 from django.shortcuts import get_object_or_404
+from django.utils import timezone
 from rest_framework import status
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
@@ -24,6 +29,21 @@ from .models import DocumentResult, MatchedSource
 from .serializers import DocumentResultSerializer, SubmissionResultSerializer
 
 logger = logging.getLogger(__name__)
+
+
+def _trigger_plagiarism_cleanup(submission_id: int) -> None:
+    """Best-effort cleanup of per-submission Qdrant/BM25/cache data once done."""
+    ai_model_url = getattr(settings, 'AI_MODEL_URL', '')
+    if not ai_model_url:
+        return
+    try:
+        parsed = urlsplit(ai_model_url)
+        if not parsed.scheme or not parsed.netloc:
+            return
+        cleanup_url = f'{parsed.scheme}://{parsed.netloc}/submissions/{submission_id}'
+        requests.delete(cleanup_url, timeout=5)
+    except Exception as exc:
+        logger.warning(f'Cleanup request failed for submission #{submission_id}: {exc}')
 
 
 def save_ai_result(data):
@@ -52,6 +72,8 @@ def save_ai_result(data):
         submission.save(update_fields=['status'])
         submission.workspace.status = 'failed'
         submission.workspace.save(update_fields=['status'])
+        if submission.run_plagiarism:
+            _trigger_plagiarism_cleanup(submission.id)
         return {'status': 'error recorded'}, 200
 
     try:
@@ -119,12 +141,17 @@ def save_ai_result(data):
         if submission.run_ai:
             qs = qs.filter(ai_done=True)
 
+        should_cleanup = False
         if qs.count() >= total_docs:
             submission.status = 'completed'
             submission.workspace.status = 'analyzed'
             submission.workspace.save(update_fields=['status'])
             submission.save(update_fields=['status'])
+            should_cleanup = submission.run_plagiarism
             logger.info(f'Submission #{submission_id} completed.')
+
+    if should_cleanup:
+        _trigger_plagiarism_cleanup(submission.id)
 
     return {'status': 'saved', 'pipeline': pipeline}, 200
 
@@ -184,6 +211,23 @@ class ResultListView(APIView):
             )
 
         if submission.status in ('pending', 'processing'):
+            timeout_minutes = getattr(settings, 'SUBMISSION_TIMEOUT_MINUTES', 15)
+            if timezone.now() - submission.created_at > timedelta(minutes=timeout_minutes):
+                submission.status = 'failed'
+                submission.save(update_fields=['status'])
+                ws.status = 'failed'
+                ws.save(update_fields=['status'])
+                if submission.run_plagiarism:
+                    _trigger_plagiarism_cleanup(submission.id)
+                doc_results = submission.document_results.prefetch_related(
+                    'matched_sources__source', 'document'
+                ).all()
+                return Response({
+                    'submission_id':    submission.id,
+                    'status':           'failed',
+                    'error':            'Analysis timed out. Please try again.',
+                    'document_results': DocumentResultSerializer(doc_results, many=True).data,
+                })
             total_docs = submission.documents.count()
             all_res = submission.document_results.all()
             return Response(

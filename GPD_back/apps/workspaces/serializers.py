@@ -3,6 +3,7 @@ Workspaces — Serializers
 Upload goes to Storage Microservice, only file_key saved in SQL DB.
 """
 import os
+from django.conf import settings
 from rest_framework import serializers
 from .models import Workspace, Source, Document
 
@@ -90,6 +91,11 @@ class SourceUploadSerializer(serializers.Serializer):
             raise serializers.ValidationError(
                 f'Unsupported type "{ext}". Allowed: {", ".join(self.ALLOWED)}'
             )
+        if value.size > settings.MAX_UPLOAD_SIZE:
+            max_mb = settings.MAX_UPLOAD_SIZE // (1024 * 1024)
+            raise serializers.ValidationError(
+                f'File too large. Maximum allowed size is {max_mb} MB.'
+            )
         return value
 
     def save(self):
@@ -122,6 +128,11 @@ class DocumentUploadSerializer(serializers.Serializer):
         if ext.lower() not in self.ALLOWED:
             raise serializers.ValidationError(
                 f'Unsupported type "{ext}". Allowed: {", ".join(self.ALLOWED)}'
+            )
+        if value.size > settings.MAX_UPLOAD_SIZE:
+            max_mb = settings.MAX_UPLOAD_SIZE // (1024 * 1024)
+            raise serializers.ValidationError(
+                f'File too large. Maximum allowed size is {max_mb} MB.'
             )
         return value
 

@@ -15,22 +15,34 @@ api.interceptors.request.use(cfg => {
   return cfg
 })
 
-// ── Auto-refresh on 401 ───────────────────────────────────────────────────────
+// ── Auto-refresh on 401 (handles rotated refresh tokens + concurrent calls) ──
+let refreshPromise: Promise<string> | null = null
+
 api.interceptors.response.use(
   r => r,
   async (err: AxiosError) => {
     const original = err.config as any
-    if (err.response?.status === 401 && !original._retry) {
+    const url: string = original?.url || ''
+    const isAuthCall = url.includes('/auth/token/refresh/') || url.includes('/auth/login/')
+    if (err.response?.status === 401 && original && !original._retry && !isAuthCall) {
       original._retry = true
       const refresh = localStorage.getItem('refresh_token')
       if (refresh) {
         try {
-          const { data } = await axios.post(
-            `${api.defaults.baseURL}/auth/token/refresh/`,
-            { refresh }
-          )
-          localStorage.setItem('access_token', data.access)
-          original.headers.Authorization = `Bearer ${data.access}`
+          if (!refreshPromise) {
+            refreshPromise = axios
+              .post(`${api.defaults.baseURL}/auth/token/refresh/`, { refresh })
+              .then(({ data }) => {
+                localStorage.setItem('access_token', data.access)
+                if (data.refresh) localStorage.setItem('refresh_token', data.refresh)
+                return data.access as string
+              })
+              .finally(() => {
+                refreshPromise = null
+              })
+          }
+          const newAccess = await refreshPromise
+          original.headers.Authorization = `Bearer ${newAccess}`
           return api(original)
         } catch (_) {
           localStorage.clear()
@@ -116,11 +128,12 @@ export const workspacesAPI = {
 // ── Submissions ───────────────────────────────────────────────────────────────
 export const submissionsAPI = {
   history: () => api.get('/submissions/history/'),
+  stats:   () => api.get('/submissions/stats/'),
 }
 
 // ── Admin ─────────────────────────────────────────────────────────────────────
 export const adminAPI = {
-  listAccounts:  () => api.get('/admin/accounts/'),
+  listAccounts:  (page = 1) => api.get('/admin/accounts/', { params: { page } }),
   getAccount:    (id: number) => api.get(`/admin/accounts/${id}/`),
   updateStatus:  (id: number, status: 'active' | 'inactive') =>
     api.patch(`/admin/accounts/${id}/`, { status }),

@@ -2,6 +2,7 @@
 Accounts — Serializers
 """
 from django.contrib.auth.password_validation import validate_password
+from django.db import IntegrityError, transaction
 from rest_framework import serializers
 from .models import User, Admin, Account, OTPVerification
 import secrets, string
@@ -22,14 +23,15 @@ class SendOTPSerializer(serializers.Serializer):
     plan_id          = serializers.IntegerField()
 
     def validate_email(self, value):
-        if Account.objects.filter(email=value).exists():
+        email = value.strip().lower()
+        if Account.objects.filter(email__iexact=email).exists():
             raise serializers.ValidationError('An account with this email already exists.')
-        return value
+        return email
 
     def validate_plan_id(self, value):
         from apps.plans.models import Plan
-        if not Plan.objects.filter(pk=value).exists():
-            raise serializers.ValidationError('Selected plan does not exist.')
+        if not Plan.objects.filter(pk=value, is_active=True).exists():
+            raise serializers.ValidationError('Selected plan does not exist or is inactive.')
         return value
 
     def validate(self, data):
@@ -92,27 +94,54 @@ class VerifyOTPAndRegisterSerializer(serializers.Serializer):
         if otp.is_expired():
             raise serializers.ValidationError({'otp_code': 'Verification code has expired. Please request a new one.'})
 
+        if Account.objects.filter(email__iexact=email).exists():
+            raise serializers.ValidationError({'email': 'An account with this email already exists.'})
+
+        from apps.plans.models import Plan
+        if not Plan.objects.filter(pk=data['plan_id'], is_active=True).exists():
+            raise serializers.ValidationError({'plan_id': 'Selected plan does not exist or is inactive.'})
+
         data['_otp'] = otp
         return data
 
     def create_user(self):
-        """Mark OTP used and create the user account."""
+        """Atomically mark OTP used and create the user account."""
         from apps.plans.models import Plan
         validated = self.validated_data
-
         otp = validated.pop('_otp')
-        otp.is_used = True
-        otp.save(update_fields=['is_used'])
 
-        plan    = Plan.objects.get(pk=validated['plan_id'])
-        account = Account.objects.create_user(
-            email=validated['email'],
-            name=validated['name'],
-            password=validated['password'],
-            plan=plan,
-            role='user',
-            is_email_verified=True,
-        )
+        with transaction.atomic():
+            locked_otp = (
+                OTPVerification.objects
+                .select_for_update()
+                .filter(pk=otp.pk, is_used=False)
+                .first()
+            )
+            if not locked_otp or locked_otp.is_expired():
+                raise serializers.ValidationError({'otp_code': 'Invalid or expired verification code.'})
+
+            if Account.objects.filter(email__iexact=validated['email']).exists():
+                raise serializers.ValidationError({'email': 'An account with this email already exists.'})
+
+            plan = Plan.objects.filter(pk=validated['plan_id'], is_active=True).first()
+            if not plan:
+                raise serializers.ValidationError({'plan_id': 'Selected plan does not exist or is inactive.'})
+
+            locked_otp.is_used = True
+            locked_otp.save(update_fields=['is_used'])
+
+            try:
+                account = Account.objects.create_user(
+                    email=validated['email'],
+                    name=validated['name'],
+                    password=validated['password'],
+                    plan=plan,
+                    role='user',
+                    is_email_verified=True,
+                )
+            except IntegrityError:
+                raise serializers.ValidationError({'email': 'An account with this email already exists.'})
+
         return account
     
 class ResendOTPSerializer(serializers.Serializer):
@@ -173,9 +202,10 @@ class UpdateProfileSerializer(serializers.ModelSerializer):
 
     def validate_email(self, value):
         user = self.context['request'].user
-        if Account.objects.exclude(pk=user.pk).filter(email=value).exists():
+        email = value.strip().lower()
+        if Account.objects.exclude(pk=user.pk).filter(email__iexact=email).exists():
             raise serializers.ValidationError('This email is already in use.')
-        return value
+        return email
 
 
 class ChangePasswordSerializer(serializers.Serializer):

@@ -9,9 +9,11 @@ from django.conf import settings
 
 class Workspace(models.Model):
     STATUS_CHOICES = [
-        ('draft',    'Draft'),
-        ('pending',  'Pending Analysis'),
-        ('analyzed', 'Analyzed'),
+        ('draft',      'Draft'),
+        ('pending',    'Pending Analysis'),
+        ('processing', 'Processing'),
+        ('analyzed',   'Analyzed'),
+        ('failed',     'Failed'),
     ]
     user                = models.ForeignKey(
         settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name='workspaces'

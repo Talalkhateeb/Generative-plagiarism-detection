@@ -6,14 +6,26 @@ import { adminAPI } from '@/services/api'
 
 export default function AccountsPage() {
   const [accounts, setAccounts] = useState<any[]>([])
+  const [page, setPage] = useState(1)
+  const [totalCount, setTotalCount] = useState(0)
+  const [hasNext, setHasNext] = useState(false)
+  const [hasPrev, setHasPrev] = useState(false)
   const [editing, setEditing] = useState<any | null>(null)
   const [saved, setSaved] = useState(false)
   const [loading, setLoading] = useState(false)
   const [saveError, setSaveError] = useState('')
 
   useEffect(() => {
-    adminAPI.listAccounts().then(res => setAccounts(res.data.results ?? res.data)).catch(() => {})
-  }, [])
+    adminAPI.listAccounts(page)
+      .then(res => {
+        const list = res.data.results ?? res.data
+        setAccounts(list)
+        setTotalCount(res.data.count ?? list.length)
+        setHasNext(Boolean(res.data.next))
+        setHasPrev(Boolean(res.data.previous))
+      })
+      .catch(() => {})
+  }, [page])
 
   const save = async () => {
     if (!editing) return
@@ -37,7 +49,7 @@ export default function AccountsPage() {
       <div className="flex items-center justify-between flex-wrap gap-3">
         <div>
           <h2 className="text-xl font-bold">Accounts Management</h2>
-          <p className="text-sm text-muted-foreground mt-0.5">{accounts.length} registered users</p>
+          <p className="text-sm text-muted-foreground mt-0.5">{totalCount} registered users</p>
         </div>
         {saved && <Alert variant="success">Account updated successfully</Alert>}
       </div>
@@ -76,6 +88,17 @@ export default function AccountsPage() {
             </div>
           </div>
         ))}
+        {(hasPrev || hasNext) && (
+          <div className="px-5 py-3 border-t border-border flex items-center justify-between">
+            <Button variant="outline" size="sm" disabled={!hasPrev} onClick={() => setPage(p => Math.max(1, p - 1))}>
+              Previous
+            </Button>
+            <span className="text-xs text-muted-foreground">Page {page}</span>
+            <Button variant="outline" size="sm" disabled={!hasNext} onClick={() => setPage(p => p + 1)}>
+              Next
+            </Button>
+          </div>
+        )}
       </Card>
 
       {/* Edit Modal — Admin can ONLY change status */}

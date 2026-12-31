@@ -48,7 +48,11 @@ class AdminStatsView(APIView):
     permission_classes = [IsAdminRole]
 
     def get(self, request):
+        from apps.plans.models import Plan
         from apps.submissions.models import Submission
         return Response({
+            'total_users':  Account.objects.count(),
+            'active_users': Account.objects.filter(status='active').count(),
+            'active_plans': Plan.objects.filter(is_active=True).count(),
             'total_checks': Submission.objects.count(),
         })

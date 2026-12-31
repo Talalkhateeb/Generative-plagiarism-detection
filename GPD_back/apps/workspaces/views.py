@@ -3,6 +3,7 @@ Workspaces — Views
 UC-3: Workspace Management (add, edit, delete, upload sources)
 UC-4: Submit Documents (plan check, type check, send to AI)
 """
+from django.conf import settings
 from rest_framework import generics, status
 from rest_framework.views import APIView
 from rest_framework.response import Response
@@ -63,6 +64,14 @@ class WorkspaceDetailView(WorkspaceMixin, APIView):
 
     def delete(self, request, pk):
         ws = self.get_user_workspace(pk)
+        from minio_client import delete_file
+        file_keys = (
+            list(ws.sources.values_list('file_key', flat=True))
+            + list(ws.documents.values_list('file_key', flat=True))
+        )
+        for key in file_keys:
+            if key:
+                delete_file(key)
         ws.delete()
         return Response(status=status.HTTP_204_NO_CONTENT)
 
@@ -83,14 +92,18 @@ class SourceListCreateView(WorkspaceMixin, APIView):
     def post(self, request, pk):
         ws = self.get_user_workspace(pk)
 
-        # Check plan: max_sources limit
+        # Check plan: max_sources limit (fall back to Starter default if user has no plan)
         user_plan = request.user.plan
-        if user_plan and user_plan.max_sources != -1:
-            if ws.sources.count() >= user_plan.max_sources:
-                return Response(
-                    {'error': f'Source limit reached ({user_plan.max_sources}). Upgrade your plan.'},
-                    status=status.HTTP_403_FORBIDDEN
-                )
+        max_sources = (
+            user_plan.max_sources
+            if user_plan is not None
+            else settings.PLAN_DEFAULTS['Starter']['max_sources']
+        )
+        if max_sources != -1 and ws.sources.count() >= max_sources:
+            return Response(
+                {'error': f'Source limit reached ({max_sources}). Upgrade your plan.'},
+                status=status.HTTP_403_FORBIDDEN
+            )
 
         serializer = SourceUploadSerializer(
             data=request.data, context={'workspace': ws}
@@ -130,14 +143,18 @@ class DocumentListCreateView(WorkspaceMixin, APIView):
     def post(self, request, pk):
         ws = self.get_user_workspace(pk)
 
-        # Check plan: max_documents limit
+        # Check plan: max_documents limit (fall back to Starter default if user has no plan)
         user_plan = request.user.plan
-        if user_plan and user_plan.max_documents != -1:
-            if ws.documents.count() >= user_plan.max_documents:
-                return Response(
-                    {'error': f'Document limit reached ({user_plan.max_documents}). Upgrade your plan.'},
-                    status=status.HTTP_403_FORBIDDEN
-                )
+        max_documents = (
+            user_plan.max_documents
+            if user_plan is not None
+            else settings.PLAN_DEFAULTS['Starter']['max_docs']
+        )
+        if max_documents != -1 and ws.documents.count() >= max_documents:
+            return Response(
+                {'error': f'Document limit reached ({max_documents}). Upgrade your plan.'},
+                status=status.HTTP_403_FORBIDDEN
+            )
 
         serializer = DocumentUploadSerializer(
             data=request.data, context={'workspace': ws}

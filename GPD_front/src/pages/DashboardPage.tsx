@@ -19,21 +19,12 @@ export default function DashboardPage() {
   const [statsData,      setStatsData]      = useState<{ users: number; active: number; plans: number; checks: number | null }>({ users: 0, active: 0, plans: 0, checks: null })
 
   // ── User stats ─────────────────────────────────────────────
-  const [checksUsed,  setChecksUsed]  = useState(0)
-  const [planLimit,   setPlanLimit]   = useState<number | null>(null)
-  const [planName,    setPlanName]    = useState(user?.plan ?? '—')
-  const [userHistory, setUserHistory] = useState<any[]>([])
-
-  // Compute stats from actual submission history
-  const allScores = userHistory.flatMap((sub: any) =>
-    (sub.document_results ?? []).map((r: any) => r.plagiarism_score)
-  ).filter((v: any) => v !== undefined && v !== null)
-  
-  const avgScore = allScores.length
-    ? (allScores.reduce((a: number, b: number) => a + b, 0) / allScores.length).toFixed(1)
-    : '—'
-  
-  const totalSubs = userHistory.filter((sub: any) => sub.status === 'completed').length
+  const [checksUsed,      setChecksUsed]      = useState(0)
+  const [planLimit,       setPlanLimit]       = useState<number | null>(null)
+  const [serverRemaining, setServerRemaining] = useState<number | null>(null)
+  const [planName,        setPlanName]        = useState(user?.plan ?? '—')
+  const [avgScore,        setAvgScore]        = useState<string>('—')
+  const [totalSubs,       setTotalSubs]       = useState(0)
 
   useEffect(() => {
     if (isAdmin) {
@@ -46,27 +37,33 @@ export default function DashboardPage() {
         .then(([accRes, plRes, stRes]) => {
           const accounts = accRes.data.results ?? accRes.data
           const plans    = plRes.data.results   ?? plRes.data
+          const st       = stRes?.data
           setRecentAccounts(accounts.slice(0, 4))
           setRecentPlans(plans)
           setStatsData({
-            users:  accounts.length,
-            active: accounts.filter((a: any) => a.status === 'active').length,
-            plans:  plans.length,
-            checks: stRes?.data?.total_checks ?? null,
+            users:  st?.total_users  ?? accRes.data.count ?? accounts.length,
+            active: st?.active_users ?? accounts.filter((a: any) => a.status === 'active').length,
+            plans:  st?.active_plans ?? plRes.data.count ?? plans.length,
+            checks: st?.total_checks ?? null,
           })
         })
         .catch(() => {}) // سيرفر مو شغّال — تبقى أصفار
     } else {
-      // User: جيب plan info و checks used و history
-      Promise.all([submissionsAPI.history(), plansAPI.list()])
-        .then(([histRes, plRes]) => {
-          const history = histRes.data.results ?? histRes.data
-          setUserHistory(history)
-          setChecksUsed(history.length)
-          const plans   = plRes.data.results ?? plRes.data
-          const myPlan  = plans.find((p: any) => p.name === user?.plan)
+      // User: exact server-side monthly usage & stats
+      Promise.all([submissionsAPI.stats(), plansAPI.list()])
+        .then(([statsRes, plRes]) => {
+          const st = statsRes.data
+          setChecksUsed(st.checks_used ?? 0)
+          setServerRemaining(st.checks_remaining ?? null)
+          setTotalSubs(st.completed_checks ?? 0)
+          setAvgScore(st.avg_score != null ? Number(st.avg_score).toFixed(1) : '—')
+          if (st.plan_limit != null) {
+            setPlanLimit(st.plan_limit)
+          }
+          const plans  = plRes.data.results ?? plRes.data
+          const myPlan = plans.find((p: any) => p.name === user?.plan)
           if (myPlan) {
-            setPlanLimit(myPlan.checks_per_month)
+            if (st.plan_limit == null) setPlanLimit(myPlan.checks_per_month)
             setPlanName(myPlan.name)
           }
         })
@@ -78,7 +75,9 @@ export default function DashboardPage() {
     ? '...'
     : planLimit === -1
       ? '∞'
-      : Math.max(0, planLimit - checksUsed)
+      : serverRemaining !== null
+        ? serverRemaining
+        : Math.max(0, planLimit - checksUsed)
 
   // ── ADMIN DASHBOARD ─────────────────────────────────────────
   if (isAdmin) return (

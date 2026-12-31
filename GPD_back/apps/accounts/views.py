@@ -219,6 +219,15 @@ class DeleteAccountView(APIView):
                 {'error': 'Incorrect password.'},
                 status=status.HTTP_400_BAD_REQUEST
             )
+        from apps.workspaces.models import Source, Document
+        from minio_client import delete_file
+        file_keys = (
+            list(Source.objects.filter(workspace__user=request.user).values_list('file_key', flat=True))
+            + list(Document.objects.filter(workspace__user=request.user).values_list('file_key', flat=True))
+        )
+        for key in file_keys:
+            if key:
+                delete_file(key)
         request.user.delete()
         return Response({'message': 'Account deleted successfully.'}, status=status.HTTP_204_NO_CONTENT)
 class ForgotPasswordView(APIView):
