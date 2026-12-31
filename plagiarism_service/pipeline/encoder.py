@@ -1,5 +1,6 @@
 """Dense bi-encoder using Alibaba-NLP/gte-base-en-v1.5 (768-dim)."""
 
+import threading
 import torch
 from sentence_transformers import SentenceTransformer
 
@@ -7,21 +8,22 @@ MODEL_NAME = "Alibaba-NLP/gte-base-en-v1.5"
 VECTOR_DIM = 768
 BATCH_SIZE = 16
 
-# Load once lazily — not at import time or per request
+_model_lock = threading.Lock()
 _model = None
 
 
 def get_model() -> SentenceTransformer:
     global _model
     if _model is None:
-        device = "cuda" if torch.cuda.is_available() else "cpu"
-        _model = SentenceTransformer(
-            MODEL_NAME,
-            device=device,
-            trust_remote_code=True,
-        )
+        with _model_lock:
+            if _model is None:
+                device = "cuda" if torch.cuda.is_available() else "cpu"
+                _model = SentenceTransformer(
+                    MODEL_NAME,
+                    device=device,
+                    trust_remote_code=True,
+                )
     return _model
-
 
 def encode_chunks(
     chunks: list[tuple[str, str]],

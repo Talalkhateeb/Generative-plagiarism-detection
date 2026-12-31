@@ -2,6 +2,7 @@
 
 import os
 import uuid
+import threading
 
 from qdrant_client import QdrantClient
 from qdrant_client.models import (
@@ -18,32 +19,27 @@ QDRANT_API_KEY = os.getenv("QDRANT_API_KEY", None)
 VECTOR_DIM = 768  # Matches Alibaba-NLP/gte-base-en-v1.5 output dimension
 
 _client = None
-
+_collection_lock = threading.Lock()
 
 def get_client() -> QdrantClient:
     global _client
     if _client is None:
-        _client = QdrantClient(url=QDRANT_URL, api_key=QDRANT_API_KEY)
+        _client = QdrantClient(url=QDRANT_URL, api_key=QDRANT_API_KEY, timeout=60)
     return _client
 
 
 def ensure_collection(workspace_id: str) -> None:
-    """
-    Each workspace gets its own isolated collection.
-    Creates the collection only if it does not exist yet.
-    Note: Existing 1024-dim collections from BAAI/bge-m3 must be deleted/recreated
-    to match VECTOR_DIM = 768.
-    """
     client = get_client()
-    collections = [c.name for c in client.get_collections().collections]
-    if workspace_id not in collections:
-        client.create_collection(
-            collection_name=workspace_id,
-            vectors_config=VectorParams(
-                size=VECTOR_DIM,
-                distance=Distance.COSINE,
-            ),
-        )
+    with _collection_lock:
+        collections = [c.name for c in client.get_collections().collections]
+        if workspace_id not in collections:
+            client.create_collection(
+                collection_name=workspace_id,
+                vectors_config=VectorParams(
+                    size=VECTOR_DIM,
+                    distance=Distance.COSINE,
+                ),
+            )
 
 
 def upsert_chunks(

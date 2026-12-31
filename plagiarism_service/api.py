@@ -14,6 +14,10 @@ from retriever import retrieve_with_spans
 
 app = FastAPI()
 
+@app.get("/health")
+async def health():
+    return {"status": "ok"}
+
 # Matches the frontend slider default (used only for the initial DB summary;
 # the workspace UI recalculates scores and sources live from all sentences).
 INITIAL_THRESHOLD = float(os.getenv("INITIAL_THRESHOLD", "50.0"))

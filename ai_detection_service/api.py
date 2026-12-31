@@ -9,6 +9,9 @@ from extractor import extract_text_from_bytes
 
 app = FastAPI()
 
+@app.get("/health")
+async def health():
+    return {"status": "ok"}
 
 class AIDetectRequest(BaseModel):
     pipeline: str = "ai"

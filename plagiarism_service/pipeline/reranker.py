@@ -1,3 +1,4 @@
+import threading
 import torch
 from sentence_transformers import CrossEncoder
 from transformers import AutoTokenizer
@@ -11,7 +12,9 @@ RERANK_TOP_K = 150       # how many fused candidates to rerank
 RERANK_BATCH_SIZE = 32   # cross-encoder batch size
 BETA = 0.7               # weight for reranker score; (1 - BETA) for fusion score
 
-# Lazy-loaded singletons — no downloads at module import time
+# Lazy-loaded singletons guarded by locks so concurrent docs don't double-load
+_tokenizer_lock = threading.Lock()
+_encoder_lock = threading.Lock()
 _reranker_tokenizer = None
 _cross_encoder = None
 
@@ -19,17 +22,21 @@ _cross_encoder = None
 def get_tokenizer():
     global _reranker_tokenizer
     if _reranker_tokenizer is None:
-        _reranker_tokenizer = AutoTokenizer.from_pretrained(RERANKER_NAME)
+        with _tokenizer_lock:
+            if _reranker_tokenizer is None:
+                _reranker_tokenizer = AutoTokenizer.from_pretrained(RERANKER_NAME)
     return _reranker_tokenizer
 
 
 def get_cross_encoder() -> CrossEncoder:
     global _cross_encoder
     if _cross_encoder is None:
-        device = "cuda" if torch.cuda.is_available() else "cpu"
-        _cross_encoder = CrossEncoder(
-            RERANKER_NAME, device=device, max_length=1600
-        )
+        with _encoder_lock:
+            if _cross_encoder is None:
+                device = "cuda" if torch.cuda.is_available() else "cpu"
+                _cross_encoder = CrossEncoder(
+                    RERANKER_NAME, device=device, max_length=1600
+                )
     return _cross_encoder
 
 
