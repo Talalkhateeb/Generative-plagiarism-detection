@@ -22,6 +22,7 @@ class SourceItem(BaseModel):
 
 
 class AnalyzeRequest(BaseModel):
+    pipeline: str = "plagiarism"
     submission_id: int
     document_id: int
     document_name: str
@@ -83,6 +84,7 @@ def run_analysis(req: AnalyzeRequest) -> None:
 
         matched_sources = [
             {
+                "source_id": int(doc_id),
                 "source_name": source_name_by_id.get(doc_id, doc_id),
                 "match_percentage": round(
                     (matched_counts.get(doc_id, 0) / total_sentences) * 100, 1
@@ -95,6 +97,7 @@ def run_analysis(req: AnalyzeRequest) -> None:
         highlighted_paragraphs = [
             {
                 "text": item["text"],
+                "highlight": True,
                 "source": source_name_by_id.get(item["doc_id"], item["doc_id"]),
                 "match_percentage": item["match_percentage"],
             }
@@ -105,6 +108,7 @@ def run_analysis(req: AnalyzeRequest) -> None:
         requests.post(
             req.result_callback_url,
             json={
+                "pipeline": "plagiarism",
                 "submission_id": req.submission_id,
                 "document_id": req.document_id,
                 "plagiarism_score": plagiarism_score,
