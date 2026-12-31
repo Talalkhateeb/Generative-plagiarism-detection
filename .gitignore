@@ -18,6 +18,12 @@ build/
 venv/
 env/
 
+# Model cache and notebooks
+.cache/
+*.pt
+*.bin
+.ipynb_checkpoints/
+
 # Local tooling
 .claude/
 .vscode/
@@ -35,7 +41,6 @@ qdrant_storage/
 
 # Node / frontend
 node_modules/
-.cache/
 *.local
 *.tsbuildinfo
 

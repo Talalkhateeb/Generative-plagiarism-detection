@@ -1,0 +1,11 @@
+qdrant-client
+sentence-transformers
+transformers
+torch
+bm25s
+fastapi
+uvicorn
+pdfplumber
+python-docx
+python-multipart
+requests
